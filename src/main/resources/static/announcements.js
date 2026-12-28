@@ -10,7 +10,11 @@
   const title = el('title'), content = el('content'), visible = el('visible')
   const fileInput = el('file'), preview = el('preview'), alt = el('alt'), attach = el('attach')
   const imageHint = el('image-hint'), remove = el('remove'), save = el('save')
-  const imageHelp = 'JPG 또는 PNG 1장 · 최대 10MB. 크기를 자동으로 줄여 본문 맨 위에 표시합니다.'
+  const imageHelp = '모든 언어에 공통으로 표시합니다. JPG 또는 PNG 1장 · 최대 10MB. 교체·삭제하면 각 언어의 설명도 지워집니다.'
+  const language = el('language')
+  const locales = Array.from(language.options, option => option.value)
+  let currentLanguage = 'ko'
+  let drafts = {}
   const formatDate = new Intl.DateTimeFormat('ko-KR', {
     timeZone: 'Asia/Seoul', dateStyle: 'medium', timeStyle: 'short',
   })
@@ -57,6 +61,31 @@
     }
   }
 
+  function captureDraft() {
+    drafts[currentLanguage] = { title: title.value, content: content.value, imageAlt: alt.value }
+  }
+
+  function selectLanguage(locale) {
+    currentLanguage = locale
+    language.value = locale
+    const draft = drafts[locale]
+    title.value = draft?.title ?? ''
+    content.value = draft?.content ?? ''
+    alt.value = draft?.imageAlt ?? ''
+    preview.alt = alt.value.trim() || drafts.ko.imageAlt
+    for (const field of [title, content, alt]) field.lang = locale
+    title.required = content.required = locale === 'ko' && !readOnly
+    alt.required = title.required && !alt.disabled
+    el('alt-hint').textContent = locale === 'ko' ? '필수 · 최대 100자' : '비우면 한국어 설명 · 최대 100자'
+  }
+
+  function prepareDrafts(item) {
+    drafts = { ...item?.translations, ko: { title: item?.title ?? '', content: item?.content ?? '', imageAlt: item?.image?.alt ?? '' } }
+    selectLanguage('ko')
+    el('languages').hidden = readOnly && !Object.keys(item?.translations ?? {}).length
+    el('language-hint').hidden = readOnly
+  }
+
   function setImage(image) {
     const present = Boolean(image)
     el('image').hidden = readOnly && !present
@@ -68,9 +97,14 @@
     else preview.removeAttribute('src')
     preview.alt = alt.value = image?.alt ?? ''
     alt.disabled = !present
-    alt.required = present && !readOnly
+    alt.required = present && !readOnly && currentLanguage === 'ko'
     alt.readOnly = readOnly
     message(imageHint, readOnly ? '' : imageHelp)
+  }
+
+  function replaceImage(image) {
+    for (const locale of Object.keys(drafts)) drafts[locale] = { ...drafts[locale], imageAlt: '' }
+    setImage(image)
   }
 
   function setPreparing(file) {
@@ -82,6 +116,7 @@
     setPreparing(null)
     setImage(null)
     form.reset()
+    prepareDrafts()
     editing = null
     message(el('feedback'), '')
   }
@@ -204,9 +239,8 @@
     }
     editing = item
     el('editor-heading').textContent = readOnly ? '공지사항 보기' : item ? '공지 수정' : '새 공지'
-    title.value = item?.title ?? ''
-    content.value = item?.content ?? ''
     setImage(item?.image)
+    prepareDrafts(item)
     el('content-hint').hidden = readOnly
     visible.checked = publicPreview || Boolean(item?.visible)
     title.readOnly = content.readOnly = visible.disabled = readOnly
@@ -218,6 +252,10 @@
     dialog.scrollTop = 0
   }
 
+  language.addEventListener('change', () => {
+    captureDraft()
+    selectLanguage(language.value)
+  })
   attach.addEventListener('click', () => fileInput.click())
   fileInput.addEventListener('change', async () => {
     const file = fileInput.files[0]
@@ -232,7 +270,7 @@
     try {
       const src = await prepareImage(file)
       if (preparing !== file || !dialog.open) return
-      setImage({ src, alt: '' })
+      replaceImage({ src, alt: '' })
       alt.focus()
     } catch {
       if (preparing === file) message(imageHint, '이미지를 읽지 못했어요. 다른 JPG 또는 PNG 파일을 선택해 주세요.', true)
@@ -240,25 +278,47 @@
       if (preparing === file) setPreparing(null)
     }
   })
-  alt.addEventListener('input', () => { preview.alt = alt.value.trim() })
+  alt.addEventListener('input', () => {
+    preview.alt = alt.value.trim() || (currentLanguage === 'ko' ? '' : drafts.ko.imageAlt)
+  })
   remove.addEventListener('click', () => {
-    setImage(null)
+    replaceImage(null)
     attach.focus()
   })
-  form.addEventListener('submit', async event => {
-    event.preventDefault()
-    if (readOnly || active || preparing || !dialog.open) return
-    const body = { title: title.value.trim(), content: content.value.trim(), visible: visible.checked }
-    if (!body.title || !body.content) {
-      message(el('feedback'), '제목과 내용을 모두 입력해 주세요.', true)
-      const missing = !body.title ? title : content
-      missing.focus()
-      return
+
+  function payload() {
+    captureDraft()
+    const translations = {}
+    let changed = false
+    for (const locale of locales) {
+      const draft = drafts[locale]
+      const text = { title: draft?.title?.trim() ?? '', content: draft?.content?.trim() ?? '' }
+      const original = editing?.translations?.[locale]
+      if (locale !== 'ko' && !text.title && !text.content) {
+        if (original) changed = true
+        continue
+      }
+      if (!text.title || !text.content) {
+        selectLanguage(locale)
+        message(el('feedback'), language.selectedOptions[0].text + ' 제목과 내용을 모두 입력해 주세요.', true)
+        const missing = !text.title ? title : content
+        missing.focus()
+        return
+      }
+      if (locale === 'ko') continue
+      const description = draft.imageAlt?.trim()
+      if (description) text.imageAlt = description
+      translations[locale] = text
+      if (text.title !== original?.title || text.content !== original?.content ||
+          text.imageAlt !== (original?.imageAlt ?? undefined)) changed = true
     }
+    const body = { title: drafts.ko.title.trim(), content: drafts.ko.content.trim(), visible: visible.checked }
+    if (changed) body.translations = translations
     const src = preview.getAttribute('src')
-    const description = alt.value.trim()
+    const description = drafts.ko.imageAlt.trim()
     if (src && !description) {
-      message(el('feedback'), '첨부한 이미지의 설명을 입력해 주세요.', true)
+      selectLanguage('ko')
+      message(el('feedback'), '첨부한 이미지의 한국어 설명을 입력해 주세요.', true)
       alt.focus()
       return
     }
@@ -268,6 +328,14 @@
       body.image = null
     }
     if (editing) body.version = editing.version
+    return body
+  }
+
+  form.addEventListener('submit', async event => {
+    event.preventDefault()
+    if (readOnly || active || preparing || !dialog.open) return
+    const body = payload()
+    if (!body) return
     const saved = await request(editing ? `/${editing.id}` : '', {
       method: editing ? 'PUT' : 'POST',
       headers: { 'Content-Type': 'application/json' },

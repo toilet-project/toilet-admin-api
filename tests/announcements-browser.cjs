@@ -105,6 +105,115 @@ async function checkImages(page, locator, writes, rejectNextSave) {
   await locator('cancel').click()
 }
 
+async function checkTranslations(page, locator, writes, rejectNextSave) {
+  const language = locator('language'), dialog = locator('dialog')
+  const title = locator('title'), content = locator('content'), alt = locator('alt')
+  const reopen = async () => {
+    await locator('list').locator('button').click()
+    await dialog.waitFor()
+    assert.equal(await language.inputValue(), 'ko')
+  }
+  const save = async () => {
+    await locator('save').click()
+    await dialog.waitFor({ state: 'hidden' })
+    await locator('status').filter({ hasText: '공지를 비공개로 저장했습니다.' }).waitFor()
+    return writes.at(-1)[2]
+  }
+  await locator('create').click()
+  await dialog.waitFor()
+  const count = writes.length
+  await language.selectOption('en')
+  await title.fill('  News  ')
+  await locator('save').click()
+  assert.equal(await language.inputValue(), 'ko')
+  await title.fill('한국어 공지')
+  await content.fill('내용')
+  await locator('save').click()
+  assert.equal(await language.inputValue(), 'en')
+  assert.match(await locator('feedback').innerText(), /영어/)
+  assert.equal(await title.inputValue(), '  News  ')
+  await content.fill('## Updates\n' + attack)
+  await locator('file').setInputFiles(await imageFile(page))
+  await locator('preview').waitFor()
+  await alt.fill('Illustration')
+  await locator('save').click()
+  assert.equal(await language.inputValue(), 'ko')
+  assert.match(await locator('feedback').innerText(), /한국어 설명/)
+  assert.equal(writes.length, count)
+  await alt.fill('안내 그림')
+  const translations = { en: { title: 'News', content: '## Updates\n' + attack, imageAlt: 'Illustration' } }
+  for (const locale of ['ja', 'zh-CN', 'zh-TW', 'zh-HK']) {
+    await language.selectOption(locale)
+    assert.equal(await title.inputValue(), '')
+    assert.equal(await alt.inputValue(), '')
+    assert.equal(await locator('preview').getAttribute('alt'), '안내 그림')
+    await title.fill(locale)
+    await content.fill(locale + ' 안내')
+    translations[locale] = { title: locale, content: locale + ' 안내' }
+  }
+  assert.equal(await dialog.evaluate(d => d.scrollWidth > d.clientWidth), false)
+  const created = await save()
+  assert.equal(created.title, '한국어 공지')
+  assert.equal(created.content, '내용')
+  assert.equal(created.image.alt, '안내 그림')
+  assert.deepEqual(created.translations, translations)
+  await reopen()
+  await title.fill('한국어만 변경')
+  assert.equal('translations' in await save(), false)
+  await reopen()
+  await language.selectOption('en')
+  assert.equal(await alt.inputValue(), 'Illustration')
+  assert.equal(await content.inputValue(), translations.en.content)
+  await title.fill('New title')
+  await rejectNextSave()
+  assert.equal(await title.inputValue(), 'New title')
+  await language.selectOption('ko')
+  assert.equal(await title.inputValue(), '한국어만 변경')
+  await language.selectOption('ja')
+  await title.fill('')
+  await content.fill('')
+  delete translations.ja
+  translations.en.title = 'New title'
+  const updated = await save()
+  assert.deepEqual(updated.translations, translations)
+  assert.equal('image' in updated, false)
+  await reopen()
+  await language.selectOption('en')
+  await locator('file').setInputFiles(await imageFile(page, 'image/jpeg'))
+  await page.locator('#announcement-preview[src^="data:image/jpeg;"]').waitFor()
+  assert.equal(await alt.inputValue(), '')
+  await alt.fill('Updated image')
+  await language.selectOption('ko')
+  assert.equal(await alt.inputValue(), '')
+  await alt.fill('바꾼 이미지')
+  translations.en.imageAlt = 'Updated image'
+  const replaced = await save()
+  assert.equal(replaced.image.alt, '바꾼 이미지')
+  assert.deepEqual(replaced.translations, translations)
+  await reopen()
+  await language.selectOption('en')
+  await locator('remove').click()
+  const removed = await save()
+  assert.equal(removed.image, null)
+  delete translations.en.imageAlt
+  assert.deepEqual(removed.translations, translations)
+  await reopen()
+  for (const locale of Object.keys(translations)) {
+    await language.selectOption(locale)
+    await title.fill('')
+    await content.fill('')
+  }
+  assert.deepEqual((await save()).translations, {})
+  await locator('create').click()
+  await language.selectOption('ja')
+  await title.fill('취소할 초안')
+  await locator('cancel').click()
+  await locator('create').click()
+  await language.selectOption('ja')
+  assert.equal(await title.inputValue(), '')
+  await locator('cancel').click()
+}
+
 async function verify(browser, mode) {
   const preview = mode === 'public-preview'
   const admin = preview ? previewOrigin : 'https://admin.example.test'
@@ -119,6 +228,7 @@ async function verify(browser, mode) {
     if (mode === 'readonly' || preview) {
       const file = await imageFile(page)
       detail.image = { src: 'data:image/png;base64,' + file.buffer.toString('base64'), alt: '안내 이미지' }
+      if (!preview) detail.translations = { en: { title: 'News', content: 'Update', imageAlt: 'New image' } }
     }
     page.on('pageerror', error => errors.push(error.message))
     await context.route('**/*', route => {
@@ -203,7 +313,16 @@ async function verify(browser, mode) {
         assert.equal(await locator('attach').isVisible(), false)
         assert.equal(await locator('remove').isVisible(), false)
         assert.equal(writes.length, 0)
+        if (!preview) {
+          await locator('language').selectOption('en')
+          assert.equal(await locator('title').inputValue(), 'News')
+          assert.equal(await locator('content').inputValue(), 'Update')
+          assert.equal(await locator('alt').inputValue(), 'New image')
+          assert.equal(await locator('content').isEditable(), false)
+          assert.equal(await locator('save').isVisible(), false)
+        }
         if (preview) {
+          assert.equal(await locator('language').isVisible(), false)
           assert.deepEqual(requests, [['GET', '/api/v1/announcements'], ['GET', '/api/v1/announcements/12']])
           assert.equal(await locator('visible').isChecked(), true)
           assert.equal(await locator('visible').isDisabled(), true)
@@ -260,6 +379,7 @@ async function verify(browser, mode) {
     assert.deepEqual(writes[1], writes[2])
     assert.deepEqual(writes[2], ['PUT', base + '/20', { title: '새 기능 안내', content: '수정 후 비공개', visible: false, version: 0 }])
     await checkImages(page, locator, writes, rejectNextSave)
+    await checkTranslations(page, locator, writes, rejectNextSave)
     await page.evaluate(() => window.AdminNavigation.go('/features.html'))
     await page.locator('.feature-item[href="/announcements.html"]').click()
     await locator('list').locator('strong').waitFor()
@@ -269,11 +389,16 @@ async function verify(browser, mode) {
     await locator('file').setInputFiles(await imageFile(page))
     await locator('preview').waitFor()
     await locator('alt').fill('권한 해제 시 삭제할 설명')
+    await locator('language').selectOption('en')
+    await locator('title').fill('Draft')
+    await locator('content').fill('Draft content')
     expired = true
     await locator('save').click()
     await page.locator('#auth-shell').waitFor()
     assert.equal(await locator('list').locator('li').count(), 0)
     assert.equal(await locator('content').inputValue(), '')
+    assert.equal(await locator('language').inputValue(), 'ko')
+    assert.equal(await locator('title').inputValue(), '')
     assert.equal(await locator('alt').inputValue(), '')
     assert.equal(await locator('preview').getAttribute('src'), null)
     assert.deepEqual(errors, [])

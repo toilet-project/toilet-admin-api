@@ -6,6 +6,8 @@ on:
       - 'src/main/resources/static/member-ranking*'
       - 'src/main/resources/static/growth/**'
       - 'src/main/resources/static/admin-shell.js'
+      - 'src/main/resources/static/announcements*'
+      - 'tests/announcements-browser.cjs'
       - 'preview/*experience-ranking*'
       - 'tests/*ranking*'
       - '.github/workflows/member-ranking-validation.yml'
@@ -33,3 +35,8 @@ jobs:
           PLAYWRIGHT_MODULE: ${{ runner.temp }}/member-browser/node_modules/playwright
           PLAYWRIGHT_CHANNEL: chromium
         run: node tests/member-ranking-browser.cjs
+      - name: Verify announcements on desktop and mobile
+        env:
+          PLAYWRIGHT_MODULE: ${{ runner.temp }}/member-browser/node_modules/playwright
+          PLAYWRIGHT_CHANNEL: chromium
+        run: node tests/announcements-browser.cjs

@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="ko" data-admin-auth="checking">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>공지사항 | 급똥 관리자</title>
+  <link rel="stylesheet" href="/admin-auth.css?v=1" />
+  <script src="/admin-responsive.js?v=3"></script>
+  <link rel="stylesheet" href="/dashboard.css?v=5" />
+  <link rel="stylesheet" href="/admin-shell.css?v=6" />
+  <link rel="stylesheet" href="/admin-session.css?v=1" />
+  <link rel="stylesheet" href="/announcements.css?v=1" />
+  <link rel="icon" type="image/svg+xml" href="/brand/hangul-point-v1/favicon.svg" />
+  <link rel="stylesheet" href="/brand.css?v=3" />
+  <link rel="stylesheet" href="/admin-responsive.css?v=3" />
+</head>
+<body class="admin-page">
+  <noscript><p>관리자 페이지를 사용하려면 JavaScript를 켜 주세요.</p></noscript>
+  <main id="loading-shell" class="page-loading" aria-live="polite"><span class="loading-spinner" aria-hidden="true"></span><p>로그인 상태 확인 중...</p></main>
+  <main id="auth-shell" class="auth-shell" hidden>
+    <section class="login-card">
+      <span class="admin-login-brand" role="img" aria-label="급똥">급똥</span>
+      <p class="eyebrow">GEUPDDONG ADMIN</p>
+      <h1 id="auth-title">관리자 로그인</h1>
+      <p id="auth-description">승인된 관리자 계정으로 로그인해 주세요.</p>
+      <div class="login-actions">
+        <a href="https://api.geupddong.com/api/v1/auth/login/google?returnTo=admin">Google로 로그인</a>
+        <a class="kakao-login" href="https://api.geupddong.com/api/v1/auth/login/kakao?returnTo=admin">Kakao로 로그인</a>
+      </div>
+    </section>
+  </main>
+  <main id="announcements-shell" class="dashboard-shell" data-admin-page="announcements" data-admin-title="공지사항" hidden>
+    <header class="page-header">
+      <div><p class="eyebrow">ANNOUNCEMENTS</p><h1>공지사항</h1><p>공개한 공지는 급똥 홈의 공지사항에 표시됩니다.</p></div>
+    </header>
+    <section class="panel" aria-labelledby="announcement-heading">
+      <div class="panel-title">
+        <h2 id="announcement-heading">공지사항 목록 <span id="announcement-total"></span></h2>
+        <button type="button" id="announcement-create" aria-haspopup="dialog">+ 새 공지</button>
+      </div>
+      <p id="announcement-status" class="status" role="status"></p>
+      <button type="button" id="announcement-refresh" class="outline" hidden>다시 불러오기</button>
+      <ul id="announcement-list" aria-label="등록한 공지사항"></ul>
+      <nav id="announcement-pager" aria-label="공지사항 페이지 이동" hidden>
+        <button type="button" id="announcement-prev" class="outline">이전</button>
+        <span id="announcement-page"></span>
+        <button type="button" id="announcement-next" class="outline">다음</button>
+      </nav>
+    </section>
+    <dialog id="announcement-dialog" aria-labelledby="announcement-editor-heading">
+      <form id="announcement-editor">
+        <h2 id="announcement-editor-heading">새 공지</h2>
+        <label for="announcement-title">제목 <small>최대 100자</small></label>
+        <input id="announcement-title" name="title" maxlength="100" required autofocus autocomplete="off" />
+        <label for="announcement-content">내용 <small>최대 5,000자</small></label>
+        <textarea id="announcement-content" name="content" rows="10" maxlength="5000" required></textarea>
+        <label class="announcement-visibility">
+          <input id="announcement-visible" name="visible" type="checkbox" role="switch" />
+          홈에 공개
+        </label>
+        <p id="announcement-feedback" role="status"></p>
+        <footer>
+          <button type="button" id="announcement-cancel" class="outline">취소</button>
+          <button type="submit" id="announcement-save">비공개 저장</button>
+        </footer>
+      </form>
+    </dialog>
+  </main>
+  <script src="/admin-auth.js?v=1"></script>
+  <script src="/admin-shell.js?v=16"></script>
+  <script src="/admin-session.js?v=3"></script>
+  <script src="/announcements.js?v=2"></script>
+</body>
+</html>

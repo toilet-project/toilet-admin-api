@@ -35,6 +35,7 @@ const changeReviewCss = read('src/main/resources/static/public-data-changes.css'
 const changeReviewScript = read('src/main/resources/static/public-data-changes.js')
 const toiletHtml = read('src/main/resources/static/toilets.html')
 const adminPages = [
+  'announcements.html',
   'batch-syncs.html', 'cloudflare.html', 'data-quality.html', 'features.html',
   'opening-hours.html', 'service-analytics.html', 'api-usage.html', 'duplicate-names.html', 'members.html', 'notifications.html', 'operations.html', 'permissions.html',
   'public-data-changes.html', 'regions.html', 'reports.html', 'toilets.html',

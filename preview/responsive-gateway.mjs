@@ -1,5 +1,5 @@
 // Compatibility for links already shared during responsive review. No auth relay.
-const pages = new Set(['index','toilets','reports','public-data-changes','opening-hours','data-quality','duplicate-names','regions','operations','service-analytics','members','permissions','batch-syncs','features','cloudflare','api-usage','notifications'])
+const pages = new Set(['index','toilets','reports','public-data-changes','opening-hours','data-quality','duplicate-names','regions','operations','service-analytics','announcements','members','permissions','batch-syncs','features','cloudflare','api-usage','notifications'])
 export default {
   async fetch(request) {
     const url = new URL(request.url)

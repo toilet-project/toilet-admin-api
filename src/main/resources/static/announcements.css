@@ -48,12 +48,14 @@
   box-shadow: 0 12px 44px #152f2626;
 }
 #announcement-dialog::backdrop { background: #152f266e; }
-#announcement-editor { display: grid; gap: 10px; }
+#announcement-editor { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
+#announcement-editor h2 { margin: 0; }
 #announcement-editor label { display: flex; align-items: center; gap: 8px; font-weight: 600; margin-top: 8px; }
 #announcement-editor .announcement-visibility { cursor: pointer; width: fit-content; }
 #announcement-editor small { margin-left: auto; font-size: 12px; font-weight: 400; }
 #announcement-editor :is(input:not([type=checkbox]), textarea) {
   width: 100%;
+  min-width: 0;
   border: 1px solid #cddfd2;
   border-radius: 8px;
   padding: 10px 12px;
@@ -62,6 +64,35 @@
   line-height: 1.6;
   resize: vertical;
 }
+#announcement-image {
+  margin-top: 6px;
+  padding: 12px;
+  border: 1px solid var(--admin-line);
+  border-radius: 12px;
+  background: #f7faf8;
+}
+.announcement-image-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.announcement-image-tools strong { margin-right: auto; font-size: 14px; }
+#announcement-image-hint, #announcement-content-hint {
+  margin: 6px 0 0;
+  color: #526c5e;
+  font-size: 12px;
+  line-height: 1.5;
+  word-break: keep-all;
+}
+#announcement-image-hint:empty { display: none; }
+#announcement-image-hint.is-error { color: #a13328; }
+#announcement-content-hint { margin-top: -4px; }
+#announcement-preview {
+  display: block;
+  width: 100%;
+  max-height: clamp(90px, 16dvh, 140px);
+  object-fit: contain;
+  border-radius: 8px;
+  background: white;
+  margin-top: 10px;
+}
+#announcement-image-detail label { margin-bottom: 6px; font-size: 14px; }
 #announcement-visible {
   appearance: none;
   width: 38px;
@@ -75,7 +106,8 @@
 #announcement-visible::before { content: ''; display: block; width: 16px; height: 16px; border-radius: 50%; background: white; }
 #announcement-visible:checked { background: var(--admin-accent); }
 #announcement-visible:checked::before { transform: translateX(16px); }
-#announcement-feedback { margin: 0; min-height: 1.5em; }
+/* Reserve room for the conflict notice so the save button stays in place. */
+#announcement-feedback { margin: 0; min-height: 3em; font-size: 14px; line-height: 1.5; }
 #announcement-editor footer { display: flex; justify-content: end; gap: 8px; }
 @media (max-width: 600px) {
   #announcements-shell .page-header { align-items: flex-start; }
@@ -84,4 +116,7 @@
   #announcement-list li { grid-template-columns: 52px minmax(0, 1fr) auto; gap: 10px; }
   #announcement-list small { font-size: 11px; }
   #announcement-editor :is(input:not([type=checkbox]), textarea) { font-size: 16px; }
+}
+@media (max-width: 380px) {
+  #announcement-feedback { min-height: 4.5em; }
 }

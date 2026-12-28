@@ -9,6 +9,102 @@ const base = '/api/admin/v1/announcements'
 const attack = '<img src=x onerror=alert(1)>'
 const timestamp = '2026-12-01T12:00:00+09:00'
 
+async function imageFile(page, type = 'image/png') {
+  const src = await page.evaluate(type => {
+    const canvas = document.createElement('canvas')
+    canvas.width = 2000
+    canvas.height = 600
+    const ctx = canvas.getContext('2d')
+    ctx.fillStyle = '#116641'
+    ctx.fillRect(0, 0, 2000, 600)
+    return canvas.toDataURL(type)
+  }, type)
+  return { name: type === 'image/png' ? 'notice.png' : 'notice.jpg', mimeType: type, buffer: Buffer.from(src.split(',')[1], 'base64') }
+}
+
+async function checkImages(page, locator, writes, rejectNextSave) {
+  const file = await imageFile(page)
+  const dialog = locator('dialog')
+  const reopen = async () => {
+    await locator('list').locator('button').click()
+    await dialog.waitFor()
+  }
+  const save = async () => {
+    await locator('save').click()
+    await dialog.waitFor({ state: 'hidden' })
+    await page.getByText('공지를 비공개로 저장했습니다.').waitFor()
+    return writes.at(-1)[2]
+  }
+  await locator('create').click()
+  await locator('title').fill('이미지 공지')
+  await locator('content').fill('## 새 기능\n홈에서 확인하세요.')
+  const chooser = page.waitForEvent('filechooser')
+  await locator('attach').click()
+  await (await chooser).setFiles(file)
+  await locator('preview').waitFor()
+  await locator('preview').evaluate(img => img.decode())
+  assert.equal(await locator('preview').evaluate(img => img.naturalWidth), 1600)
+  assert.equal(await dialog.evaluate(d => d.scrollWidth > d.clientWidth), false)
+  await locator('alt').fill('   ')
+  const before = writes.length
+  await locator('save').click()
+  assert.equal(writes.length, before)
+  assert.match(await locator('feedback').innerText(), /설명/)
+  await locator('alt').fill('  화장실 안내  ')
+  const created = await save()
+  assert.equal(created.image.alt, '화장실 안내')
+  assert.match(created.image.src, /^data:image\/png;base64,/)
+  assert.ok(Buffer.from(created.image.src.split(',')[1], 'base64').length <= 512 * 1024)
+  await reopen()
+  assert.equal(await locator('preview').getAttribute('src'), created.image.src)
+  assert.equal(await locator('alt').inputValue(), created.image.alt)
+  await locator('title').fill('글 제목 수정')
+  assert.equal('image' in await save(), false)
+  await reopen()
+  await locator('alt').fill('새 설명')
+  assert.deepEqual((await save()).image, { ...created.image, alt: '새 설명' })
+  await reopen()
+  await locator('file').setInputFiles({ ...file, buffer: Buffer.from('<svg/>') })
+  await locator('image-hint').filter({ hasText: '읽지 못했어요' }).waitFor()
+  assert.equal(await locator('preview').getAttribute('src'), created.image.src)
+  await locator('file').setInputFiles(await imageFile(page, 'image/jpeg'))
+  await page.locator('#announcement-preview[src^="data:image/jpeg;"]').waitFor()
+  assert.equal(await locator('alt').inputValue(), '')
+  await locator('alt').fill('교체된 이미지')
+  const replacement = await locator('preview').getAttribute('src')
+  await rejectNextSave()
+  assert.equal(await locator('preview').getAttribute('src'), replacement)
+  assert.equal(await locator('alt').inputValue(), '교체된 이미지')
+  assert.equal(await locator('title').inputValue(), '글 제목 수정')
+  assert.equal(await locator('content').inputValue(), '## 새 기능\n홈에서 확인하세요.')
+  assert.deepEqual((await save()).image, { src: replacement, alt: '교체된 이미지' })
+  await reopen()
+  await locator('remove').click()
+  assert.equal(await locator('preview').isVisible(), false)
+  assert.equal((await save()).image, null)
+  await reopen()
+  assert.equal(await locator('preview').getAttribute('src'), null)
+  // Finishing the previous attachment after re-opening must not overwrite a new draft.
+  await page.evaluate(() => {
+    const decode = window.createImageBitmap
+    window.createImageBitmap = file => new Promise(resolve => {
+      window.resumeImage = () => {
+        window.createImageBitmap = decode
+        resolve(decode.call(window, file))
+      }
+    })
+  })
+  await locator('file').setInputFiles(file)
+  await page.waitForFunction(() => !!window.resumeImage)
+  assert.equal(await locator('save').isDisabled(), true)
+  await locator('cancel').click()
+  await locator('create').click()
+  await page.evaluate(() => window.resumeImage())
+  assert.equal(await locator('save').isEnabled(), true)
+  assert.equal(await locator('preview').getAttribute('src'), null)
+  await locator('cancel').click()
+}
+
 async function verify(browser, mode) {
   const preview = mode === 'public-preview'
   const admin = preview ? previewOrigin : 'https://admin.example.test'
@@ -20,6 +116,10 @@ async function verify(browser, mode) {
     const requests = [], writes = [], errors = []
     let conflict = false, failRead = mode === 'desktop', expired = false
     let detail = { id: 12, title: attack, content: '한 줄\n두 줄', visible: false, publishedAt: null, updatedAt: timestamp, version: 0 }
+    if (mode === 'readonly' || preview) {
+      const file = await imageFile(page)
+      detail.image = { src: 'data:image/png;base64,' + file.buffer.toString('base64'), alt: '안내 이미지' }
+    }
     page.on('pageerror', error => errors.push(error.message))
     await context.route('**/*', route => {
       const req = route.request()
@@ -28,7 +128,7 @@ async function verify(browser, mode) {
         if (preview && url.pathname.startsWith('/api/')) {
           requests.push([req.method(), url.pathname + url.search])
           const item = { id: detail.id, title: detail.title, publishedAt: timestamp }
-          return route.fulfill({ json: url.pathname === '/api/v1/announcements' ? [item] : { ...item, content: detail.content } })
+          return route.fulfill({ json: url.pathname === '/api/v1/announcements' ? [item] : { ...item, content: detail.content, image: detail.image } })
         }
         const file = path.resolve(assets, '.' + url.pathname.replace(/^\/admin-auth-review\//, '/'))
         if (!file.startsWith(assets + path.sep)) return route.abort()
@@ -52,19 +152,33 @@ async function verify(browser, mode) {
         assert.equal(url.pathname, base)
         assert.equal(url.searchParams.get('size'), '10')
         const number = Number(url.searchParams.get('page'))
-        const { content, ...item } = detail
+        const { content, image, ...item } = detail
         const items = mode === 'mobile' && !writes.length ? [] : [number ? { ...item, title: '지난 공지' } : item]
         return reply({ items, page: number, size: 10, totalPages: items.length ? 2 : 0, totalElements: items.length ? 11 : 0 })
       }
       const body = req.postDataJSON()
       writes.push([req.method(), url.pathname, body])
-      if (conflict) return reply({}, 409)
+      if (conflict) {
+        conflict = false
+        return reply({}, 409)
+      }
       detail = { ...detail, ...body, id: 20, version: (body.version ?? -1) + 1 }
       return reply(detail)
     })
     await page.goto(admin + (preview ? '/admin-auth-review' : '') + '/announcements.html')
     const locator = name => page.locator('#announcement-' + name)
     const dialog = locator('dialog')
+    async function rejectNextSave() {
+      const count = writes.length
+      conflict = true
+      await locator('save').click()
+      await locator('feedback').filter({ hasText: /다른 관리자가 먼저/ }).waitFor()
+      assert.equal(writes.length, count + 1)
+      assert.equal(await dialog.isVisible(), true)
+      assert.equal(await locator('visible').isChecked(), false)
+      assert.equal(await locator('save').isEnabled(), true)
+      assert.equal(await locator('editor').evaluate(form => form.inert), false)
+    }
     if (mode === 'guest' || mode === 'forbidden') {
       await page.locator('#auth-shell').waitFor()
       assert.equal(await page.locator('#announcements-shell').isVisible(), false)
@@ -84,6 +198,10 @@ async function verify(browser, mode) {
         assert.equal(await locator('create').isVisible(), false)
         assert.equal(await locator('save').isVisible(), false)
         assert.equal(await locator('content').isEditable(), false)
+        assert.equal(await locator('preview').getAttribute('alt'), detail.image.alt)
+        assert.equal(await locator('alt').isEditable(), false)
+        assert.equal(await locator('attach').isVisible(), false)
+        assert.equal(await locator('remove').isVisible(), false)
         assert.equal(writes.length, 0)
         if (preview) {
           assert.deepEqual(requests, [['GET', '/api/v1/announcements'], ['GET', '/api/v1/announcements/12']])
@@ -119,25 +237,45 @@ async function verify(browser, mode) {
     assert.deepEqual(writes[0], ['POST', base, { title: '새 기능 안내', content: '기능 안내\n' + attack, visible: true }])
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false)
     await locator('list').locator('button').click()
+    // uncheck() can succeed against the hidden, reset form before the detail GET finishes.
+    await dialog.waitFor()
+    assert.equal(await locator('visible').isChecked(), true)
     await locator('visible').uncheck()
     await locator('content').fill('수정 후 비공개')
-    conflict = true
-    await locator('save').click()
-    await page.getByText(/다른 관리자가 먼저/).waitFor()
+    const button = locator('save')
+    await button.scrollIntoViewIfNeeded()
+    const before = await button.boundingBox()
+    await rejectNextSave()
+    const after = await button.boundingBox()
+    assert.ok(Math.abs(after.y - before.y) <= 1, 'save target moved on conflict')
+    assert.equal(await locator('title').inputValue(), '새 기능 안내')
     assert.equal(await locator('content').inputValue(), '수정 후 비공개')
-    conflict = false
-    await locator('save').click()
-    await page.getByText('공지를 비공개로 저장했습니다.').waitFor()
+    const [retried] = await Promise.all([
+      page.waitForResponse(response => response.url() === api + base + '/20' && response.request().method() === 'PUT'),
+      button.click(),
+    ])
+    assert.equal(retried.status(), 200)
+    await dialog.waitFor({ state: 'hidden' })
+    await locator('status').filter({ hasText: '공지를 비공개로 저장했습니다.' }).waitFor()
+    assert.deepEqual(writes[1], writes[2])
     assert.deepEqual(writes[2], ['PUT', base + '/20', { title: '새 기능 안내', content: '수정 후 비공개', visible: false, version: 0 }])
+    await checkImages(page, locator, writes, rejectNextSave)
     await page.evaluate(() => window.AdminNavigation.go('/features.html'))
     await page.locator('.feature-item[href="/announcements.html"]').click()
     await locator('list').locator('strong').waitFor()
     assert.equal(await page.locator('.admin-nav-link[aria-current="page"]').getAttribute('href'), '/announcements.html')
-    expired = true
     await locator('list').locator('button').click()
+    await dialog.waitFor()
+    await locator('file').setInputFiles(await imageFile(page))
+    await locator('preview').waitFor()
+    await locator('alt').fill('권한 해제 시 삭제할 설명')
+    expired = true
+    await locator('save').click()
     await page.locator('#auth-shell').waitFor()
     assert.equal(await locator('list').locator('li').count(), 0)
     assert.equal(await locator('content').inputValue(), '')
+    assert.equal(await locator('alt').inputValue(), '')
+    assert.equal(await locator('preview').getAttribute('src'), null)
     assert.deepEqual(errors, [])
   } finally {
     await context.close()

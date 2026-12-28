@@ -9,7 +9,7 @@
   <link rel="stylesheet" href="/dashboard.css?v=5" />
   <link rel="stylesheet" href="/admin-shell.css?v=6" />
   <link rel="stylesheet" href="/admin-session.css?v=1" />
-  <link rel="stylesheet" href="/announcements.css?v=1" />
+  <link rel="stylesheet" href="/announcements.css?v=3" />
   <link rel="icon" type="image/svg+xml" href="/brand/hangul-point-v1/favicon.svg" />
   <link rel="stylesheet" href="/brand.css?v=3" />
   <link rel="stylesheet" href="/admin-responsive.css?v=3" />
@@ -52,8 +52,23 @@
         <h2 id="announcement-editor-heading">새 공지</h2>
         <label for="announcement-title">제목 <small>최대 100자</small></label>
         <input id="announcement-title" name="title" maxlength="100" required autofocus autocomplete="off" />
+        <section id="announcement-image" aria-label="본문 이미지" hidden>
+          <div class="announcement-image-tools">
+            <strong>본문 이미지</strong>
+            <input type="file" id="announcement-file" accept="image/jpeg,image/png" hidden />
+            <button type="button" class="outline" id="announcement-attach" aria-describedby="announcement-image-hint">이미지 첨부</button>
+            <button type="button" class="outline" id="announcement-remove" aria-label="이미지 삭제" hidden>삭제</button>
+          </div>
+          <p id="announcement-image-hint" role="status"></p>
+          <div id="announcement-image-detail" hidden>
+            <img id="announcement-preview" alt="" />
+            <label for="announcement-alt">이미지 설명 <small>필수 · 최대 100자</small></label>
+            <input id="announcement-alt" maxlength="100" autocomplete="off" placeholder="이미지의 핵심 내용을 한 줄로 적어 주세요." />
+          </div>
+        </section>
         <label for="announcement-content">내용 <small>최대 5,000자</small></label>
-        <textarea id="announcement-content" name="content" rows="10" maxlength="5000" required></textarea>
+        <textarea id="announcement-content" name="content" rows="6" maxlength="5000" required aria-describedby="announcement-content-hint"></textarea>
+        <p id="announcement-content-hint">소제목은 새 줄에 <code>## 소제목</code>처럼 입력해 주세요.</p>
         <label class="announcement-visibility">
           <input id="announcement-visible" name="visible" type="checkbox" role="switch" />
           홈에 공개
@@ -69,6 +84,6 @@
   <script src="/admin-auth.js?v=1"></script>
   <script src="/admin-shell.js?v=16"></script>
   <script src="/admin-session.js?v=3"></script>
-  <script src="/announcements.js?v=2"></script>
+  <script src="/announcements.js?v=3"></script>
 </body>
 </html>

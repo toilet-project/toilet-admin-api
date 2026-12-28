@@ -8,29 +8,93 @@
   const el = name => root.querySelector('#announcement-' + name)
   const list = el('list'), form = el('editor'), dialog = el('dialog')
   const title = el('title'), content = el('content'), visible = el('visible')
+  const fileInput = el('file'), preview = el('preview'), alt = el('alt'), attach = el('attach')
+  const imageHint = el('image-hint'), remove = el('remove'), save = el('save')
+  const imageHelp = 'JPG 또는 PNG 1장 · 최대 10MB. 크기를 자동으로 줄여 본문 맨 위에 표시합니다.'
   const formatDate = new Intl.DateTimeFormat('ko-KR', {
     timeZone: 'Asia/Seoul', dateStyle: 'medium', timeStyle: 'short',
   })
   let currentPage = 0
   let editing = null
   let active = null
+  let preparing = null
 
   function message(target, text, error = false) {
     target.textContent = text
     target.classList.toggle('is-error', error)
   }
 
+  // Re-encode local files to remove metadata and keep the request below the API image limit.
+  async function prepareImage(file) {
+    const signature = new Uint8Array(await file.slice(0, 8).arrayBuffer())
+    const png = file.type === 'image/png' && [137, 80, 78, 71, 13, 10, 26, 10].every((n, i) => signature[i] === n)
+    const jpg = file.type === 'image/jpeg' && signature[0] === 255 && signature[1] === 216 && signature[2] === 255
+    if (!png && !jpg) throw new Error()
+    const bitmap = await createImageBitmap(file)
+    try {
+      const canvas = document.createElement('canvas')
+      const ctx = canvas.getContext('2d', { alpha: png })
+      const max = Math.max(bitmap.width, bitmap.height)
+      for (let edge = Math.min(1600, max); edge >= 1 && preparing === file; edge = Math.floor(edge * 0.75)) {
+        const scale = edge / max
+        canvas.width = Math.max(1, Math.round(bitmap.width * scale))
+        canvas.height = Math.max(1, Math.round(bitmap.height * scale))
+        ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height)
+        const blob = await new Promise(resolve => canvas.toBlob(resolve, file.type, 0.86))
+        if (!blob) throw new Error()
+        if (blob.size <= 400 * 1024) {
+          const reader = new FileReader()
+          return new Promise((resolve, reject) => {
+            reader.onload = () => resolve(reader.result)
+            reader.onerror = reject
+            reader.readAsDataURL(blob)
+          })
+        }
+      }
+      throw new Error()
+    } finally {
+      bitmap.close()
+    }
+  }
+
+  function setImage(image) {
+    const present = Boolean(image)
+    el('image').hidden = readOnly && !present
+    el('image-detail').hidden = !present
+    attach.hidden = readOnly
+    attach.textContent = present ? '바꾸기' : '이미지 첨부'
+    remove.hidden = readOnly || !present
+    if (present) preview.src = image.src
+    else preview.removeAttribute('src')
+    preview.alt = alt.value = image?.alt ?? ''
+    alt.disabled = !present
+    alt.required = present && !readOnly
+    alt.readOnly = readOnly
+    message(imageHint, readOnly ? '' : imageHelp)
+  }
+
+  function setPreparing(file) {
+    preparing = file
+    save.disabled = attach.disabled = remove.disabled = !!file
+  }
+
+  function resetEditor() {
+    setPreparing(null)
+    setImage(null)
+    form.reset()
+    editing = null
+    message(el('feedback'), '')
+  }
+
   function clearPrivate() {
     active?.abort()
     active = null
     if (dialog.open) dialog.close()
-    form.reset()
-    editing = null
+    resetEditor()
     list.replaceChildren()
     el('total').textContent = ''
     el('pager').hidden = true
     message(el('status'), '')
-    message(el('feedback'), '')
   }
 
   async function request(path, options = {}) {
@@ -54,7 +118,8 @@
       if (controller.signal.aborted || (!publicPreview && AdminAuth.reject(response.status, root))) return
       if (!response.ok) {
         const reason = response.status === 409 ? '다른 관리자가 먼저 수정했어요. 작성한 내용을 복사한 뒤 공지를 다시 열어 주세요.'
-          : response.status === 400 ? '제목과 내용의 형식 및 글자 수를 확인해 주세요.'
+          : response.status === 400 ? '제목, 내용, 첨부 이미지와 설명을 확인해 주세요.'
+          : response.status === 413 ? '이미지 용량이 너무 커요. 작은 이미지로 바꿔 주세요.'
           : response.status === 404 && /^\/\d+$/.test(path) ? '공지를 찾을 수 없습니다. 목록을 새로고침해 주세요.'
           : null
         if (!reason) throw new Error()
@@ -127,33 +192,80 @@
   }
 
   function updateAction() {
-    el('save').textContent = visible.checked ? '공개 저장' : '비공개 저장'
+    save.textContent = visible.checked ? '공개 저장' : '비공개 저장'
   }
 
   function openEditor(item) {
     if (active || !root.isConnected || AdminAuth.getState().status !== 'authenticated') return
+    resetEditor()
+    if (item?.image && !/^data:image\/(?:jpeg|png);base64,[A-Za-z0-9+/]+={0,2}$/.test(item.image.src)) {
+      message(el('status'), '첨부 이미지를 확인할 수 없어 공지를 열지 못했어요.', true)
+      return
+    }
     editing = item
     el('editor-heading').textContent = readOnly ? '공지사항 보기' : item ? '공지 수정' : '새 공지'
     title.value = item?.title ?? ''
     content.value = item?.content ?? ''
+    setImage(item?.image)
+    el('content-hint').hidden = readOnly
     visible.checked = publicPreview || Boolean(item?.visible)
     title.readOnly = content.readOnly = visible.disabled = readOnly
-    el('save').hidden = readOnly
+    save.hidden = readOnly
     el('cancel').textContent = readOnly ? '닫기' : '취소'
     updateAction()
     message(el('feedback'), readOnly ? '프리뷰에서는 조회만 가능합니다.' : '')
     dialog.showModal()
+    dialog.scrollTop = 0
   }
 
+  attach.addEventListener('click', () => fileInput.click())
+  fileInput.addEventListener('change', async () => {
+    const file = fileInput.files[0]
+    fileInput.value = ''
+    if (!file || readOnly || active || preparing || !dialog.open) return
+    if (file.size > 10 * 1024 * 1024) {
+      message(imageHint, '10MB 이하의 이미지를 선택해 주세요.', true)
+      return
+    }
+    setPreparing(file)
+    message(imageHint, '이미지를 준비하고 있습니다.')
+    try {
+      const src = await prepareImage(file)
+      if (preparing !== file || !dialog.open) return
+      setImage({ src, alt: '' })
+      alt.focus()
+    } catch {
+      if (preparing === file) message(imageHint, '이미지를 읽지 못했어요. 다른 JPG 또는 PNG 파일을 선택해 주세요.', true)
+    } finally {
+      if (preparing === file) setPreparing(null)
+    }
+  })
+  alt.addEventListener('input', () => { preview.alt = alt.value.trim() })
+  remove.addEventListener('click', () => {
+    setImage(null)
+    attach.focus()
+  })
   form.addEventListener('submit', async event => {
     event.preventDefault()
-    if (readOnly || active || !dialog.open) return
+    if (readOnly || active || preparing || !dialog.open) return
     const body = { title: title.value.trim(), content: content.value.trim(), visible: visible.checked }
     if (!body.title || !body.content) {
       message(el('feedback'), '제목과 내용을 모두 입력해 주세요.', true)
       const missing = !body.title ? title : content
       missing.focus()
       return
+    }
+    const src = preview.getAttribute('src')
+    const description = alt.value.trim()
+    if (src && !description) {
+      message(el('feedback'), '첨부한 이미지의 설명을 입력해 주세요.', true)
+      alt.focus()
+      return
+    }
+    if (src && (src !== editing?.image?.src || description !== editing?.image?.alt)) {
+      body.image = { src, alt: description }
+    } else if (!src && editing?.image) {
+      body.image = null
     }
     if (editing) body.version = editing.version
     const saved = await request(editing ? `/${editing.id}` : '', {
@@ -166,6 +278,7 @@
     await load(0, saved.visible ? '공지를 공개로 저장했습니다.' : '공지를 비공개로 저장했습니다.')
   })
   dialog.addEventListener('cancel', event => { if (active) event.preventDefault() })
+  dialog.addEventListener('close', () => { if (!dialog.open) resetEditor() })
   form.addEventListener('input', () => {
     if (el('feedback').classList.contains('is-error')) message(el('feedback'), '')
   })

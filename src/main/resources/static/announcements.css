@@ -53,6 +53,24 @@
 #announcement-editor label { display: flex; align-items: center; gap: 8px; font-weight: 600; margin-top: 8px; }
 #announcement-editor .announcement-visibility { cursor: pointer; width: fit-content; }
 #announcement-editor small { margin-left: auto; font-size: 12px; font-weight: 400; }
+#announcement-languages {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 6px 12px;
+}
+#announcement-languages label { margin: 0; }
+#announcement-language {
+  width: 100%;
+  min-height: 40px;
+  border: 1px solid #cddfd2;
+  border-radius: 8px;
+  padding: 6px 10px;
+  color: var(--admin-text);
+  background: #f7faf8;
+  font: inherit;
+}
+#announcement-language-hint { grid-column: 1 / -1; margin: 0; color: #526c5e; line-height: 1.5; word-break: keep-all; }
 #announcement-editor :is(input:not([type=checkbox]), textarea) {
   width: 100%;
   min-width: 0;

@@ -25,6 +25,7 @@
       <symbol id="admin-icon-history" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5M12 7v5l3 2"/></symbol>
       <symbol id="admin-icon-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></symbol>
       <symbol id="admin-icon-bell" viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></symbol>
+      <symbol id="admin-icon-megaphone" viewBox="0 0 24 24"><path d="M3 9h5l12-5v16L8 15H3zM8 9v6m-3 0 1 6h4l-1-5"/></symbol>
       <symbol id="admin-icon-cloud" viewBox="0 0 24 24"><path d="M17.5 19H7a5 5 0 1 1 1-9.9A7 7 0 0 1 21 12.5 4.5 4.5 0 0 1 17.5 19Z"/></symbol>
       <symbol id="admin-icon-chart" viewBox="0 0 24 24"><path d="M4 19V5M4 19h16"/><path d="m7 15 4-4 3 2 5-6"/><circle cx="7" cy="15" r="1"/><circle cx="11" cy="11" r="1"/><circle cx="14" cy="13" r="1"/><circle cx="19" cy="7" r="1"/></symbol>
       <symbol id="admin-icon-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></symbol>
@@ -35,7 +36,7 @@
       <nav class="admin-nav" aria-label="업무별 탐색">
         <div class="admin-nav-group">${nav('home','/','운영 홈','dashboard')}</div>
         <div class="admin-nav-group"><p>데이터 관리</p>${nav('reports','/reports.html','제보 검토','inbox')}${nav('toilets','/toilets.html','화장실 데이터','map')}${nav('public-data-changes','/public-data-changes.html','공공데이터 변경 검토','compare')}${nav('opening-hours','/opening-hours.html','개방시간 검토','clock')}${nav('quality','/data-quality.html','중복 좌표 품질 관리','scan')}${nav('regions','/regions.html','행정구역 검토','map')}</div>
-        <div class="admin-nav-group"><p>서비스 운영</p>${nav('operations','/operations.html','수집·서비스 상태','activity')}${nav('analytics','/service-analytics.html','서비스 이용 분석','chart')}${nav('members','/members.html','회원 관리','users')}${nav('permissions','/permissions.html','권한 관리','shield')}${nav('history','/batch-syncs.html','배치 실행 이력','history')}</div>
+        <div class="admin-nav-group"><p>서비스 운영</p>${nav('operations','/operations.html','수집·서비스 상태','activity')}${nav('analytics','/service-analytics.html','서비스 이용 분석','chart')}${nav('announcements','/announcements.html','공지사항','megaphone')}${nav('members','/members.html','회원 관리','users')}${nav('permissions','/permissions.html','권한 관리','shield')}${nav('history','/batch-syncs.html','배치 실행 이력','history')}</div>
         <div class="admin-nav-group"><p>워크스페이스</p>${nav('features','/features.html','전체 기능','grid')}${nav('cloudflare','/cloudflare.html','Cloudflare','cloud')}${nav('api-usage','/api-usage.html','API 사용량','chart')}${nav('notifications','/notifications.html','알림 센터','bell','기초')}</div>
       </nav>
       <div class="admin-sidebar-footer"><span class="admin-avatar">운</span><span><strong>관리자</strong><small>운영 워크스페이스</small></span></div>
@@ -85,6 +86,8 @@
   let navigationSequence = 0
   routeNames.add('/duplicate-names')
   routeNames.add('/api-usage')
+  routeNames.add('/announcements')
+  pageStyleNames.add('announcements.css')
   pageStyleNames.add('api-usage.css')
   pageStyleNames.add('duplicate-names.css')
   pageStyleNames.add('members.css')
@@ -107,6 +110,7 @@
       ['admin-icon-inbox', 'icon-inbox'], ['admin-icon-map', 'icon-map-pinned'],
       ['admin-icon-scan', 'icon-scan-line'], ['admin-icon-compare', 'icon-compare'], ['admin-icon-clock', 'icon-clock'], ['admin-icon-activity', 'icon-activity'],
       ['admin-icon-users', 'icon-users'], ['admin-icon-shield', 'icon-shield'],
+      ['admin-icon-megaphone', 'icon-megaphone'],
       ['admin-icon-history', 'icon-history'], ['admin-icon-grid', 'icon-layout-grid'],
       ['admin-icon-bell', 'icon-bell'], ['admin-icon-cloud', 'icon-cloud'], ['admin-icon-chart', 'icon-chart'],
       ['admin-icon-search', 'icon-search'], ['admin-icon-refresh', 'icon-refresh']

@@ -9,7 +9,7 @@ const source = read('translation-review.js')
 const item = {toiletId:37, name:'<시설>', state:'REVIEW', reasonCode:'REVIEW', reasonLabel:'이전 검토 · 원인 미기록',
   observedLabel:'주소 없음', locales:[{locale:'en', hasName:true, hasAddress:false, status:'NAME_ONLY'}]}
 const report = {items:[item], page:0, total:6, totalPages:2, summary:{review:2, pending:4, total:6}}
-async function visit(authorized=true) {
+async function visit(authorized=true, listHeight=0) {
   const calls = [], controls = new Map(), events = {}
   const el = id => {
     if (!controls.has(id)) controls.set(id, {value:'', dataset:{}, querySelectorAll:() => [],
@@ -21,6 +21,7 @@ async function visit(authorized=true) {
   }))
   const main = {querySelector:el, querySelectorAll:() => filters}
   const rejected = []
+  el('#tr-rows').clientHeight = listHeight
   runInNewContext(source, {
     document:{querySelector:() => main, addEventListener(k,fn){events[k]=fn}},
     AdminAuth:{start:async()=>authorized, reject:s=>rejected.push(s)},
@@ -70,6 +71,13 @@ test('only authenticated reads, escaped content and stale request cancellation',
   void el('#tr-refresh').onclick()
   events['admin:before-route-change']()
   assert.equal(calls[3].options.signal.aborted,true)
+})
+
+test('only whole facility rows are requested for the measured list height', async () => {
+  for (const [height, count] of [[735,11],[567,8],[199,3],[1600,16]]) {
+    const {calls} = await visit(true, height)
+    assert.equal(new URL(calls[0].url, 'https://admin.example').searchParams.get('size'), String(count))
+  }
 })
 
 test('ordinary limits are distinct from address recovery and lookup failure is not zero', async () => {

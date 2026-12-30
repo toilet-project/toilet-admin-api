@@ -4,7 +4,11 @@
   const find = selector => main.querySelector(selector)
   const rows = find('#tr-rows'), detail = find('#tr-detail'), search = find('#tr-search')
   const workspace = find('.tr-workspace'), filters = [...main.querySelectorAll('[data-queue]')]
-  const size = AdminLoading.rows(64, 298, 16)
+  // Measure the list after the authenticated layout is visible. Header and
+  // search controls use different heights in compact and desktop layouts.
+  const capacity = () => rows.clientHeight ? Math.max(1, Math.min(16, Math.floor(rows.clientHeight / 64)))
+    : AdminLoading.rows(64, 298, 16)
+  let size, observer, resizeTimer
   const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'}[c]))
   const number = value => value.toLocaleString('ko-KR')
   const languages = {en:'영어', ja:'일본어', 'zh-cn':'중국어 간체', 'zh-tw':'중국어 번체 · 대만', 'zh-hk':'중국어 번체 · 홍콩'}
@@ -123,10 +127,28 @@
   async function start() {
     document.addEventListener('admin:before-route-change', () => {
       disposed = true
+      observer?.disconnect()
+      clearTimeout(resizeTimer)
       clearTimeout(timer)
       request?.abort()
     }, {once:true})
     if (!await AdminAuth.start(main) || disposed) return
+    size = capacity()
+    if (typeof ResizeObserver === 'function') {
+      observer = new ResizeObserver(() => {
+        clearTimeout(resizeTimer)
+        if (disposed || !rows.clientHeight || size === capacity()) return
+        resizeTimer = setTimeout(() => {
+          const next = capacity()
+          if (disposed || !rows.clientHeight || size === next) return
+          const index = result?.items.findIndex(item => item.toiletId === selected) ?? -1
+          const offset = page * size + Math.max(0, index)
+          size = next
+          void load(Math.floor(offset / size))
+        }, 200)
+      })
+      observer.observe(rows)
+    }
     AdminLoading.start(rows, size)
     AdminLoading.start(detail, 5)
     filters.forEach(button => button.addEventListener('click', () => {

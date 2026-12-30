@@ -21,6 +21,39 @@ let listSequence = 0
 let detailSequence = 0
 let saving = false
 let kakaoMapsReady = null
+let listAbort, detailAbort
+let disposed = false, dirty = false, detailReady = false
+let showChangesOnly = false
+
+function guardChange(event) {
+  if (saving || (dirty && !window.confirm('작성한 결정과 사유를 버리고 이동할까요?'))) event.preventDefault()
+}
+function warnChange(event) {
+  if (saving || dirty) {
+    event.preventDefault()
+    event.returnValue = ''
+  }
+}
+function syncChangeNotice() {
+  const notice = $('change-draft-status')
+  const outside = selectedId && !currentItems.some(item => item.id === selectedId)
+  notice.hidden = !dirty && !outside
+  notice.textContent = [outside && '선택한 후보가 현재 목록에 없습니다.', dirty && '작성 중인 결정을 유지하고 있습니다.'].filter(Boolean).join(' ')
+}
+function stopList() {
+  ++listSequence
+  listAbort?.abort()
+  window.clearTimeout(searchTimer)
+}
+function clearDetail(message) {
+  ++detailSequence
+  detailAbort?.abort()
+  selectedId = null
+  dirty = detailReady = false
+  updateUrl(null)
+  $('change-detail').innerHTML = '<div class="change-empty-state"><strong>' + escapeHtml(message) + '</strong></div>'
+  syncChangeNotice()
+}
 
 const demoItems = [
   { id:1042, toiletId:5821, name:'문화회관 본관 화장실', managementNumber:'DEMO-2026-001', status:'PENDING', changedFields:['LATITUDE','LONGITUDE','ROAD_ADDRESS'], firstReceivedAt:'2026-09-08T02:04:12+09:00', lastReceivedAt:'2026-09-15T02:03:48+09:00', receiptCount:4, hasWarning:false, version:3 },
@@ -62,7 +95,7 @@ function date(value) {
   if (!value) return '-'
   const parsed = new Date(value)
   if (Number.isNaN(parsed.getTime())) return String(value)
-  return new Intl.DateTimeFormat('ko-KR', { timeZone:'Asia/Seoul', month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit', hour12:false }).format(parsed).replace(/\. /g, '.').replace('.', '')
+  return new Intl.DateTimeFormat('ko-KR', { timeZone:'Asia/Seoul', month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit', hour12:false }).format(parsed).replace(/\. (\d{2}):/, ' $1:').replace(/\. /g, '.')
 }
 
 function number(value) {
@@ -88,6 +121,7 @@ function changedFields(item) {
 async function request(path, options = {}) {
   const response = await fetch(`${API_BASE}${path}`, { credentials:ISOLATED_DUPLICATE_PREVIEW?'omit':'include', ...options })
   const payload = await response.json().catch(() => null)
+  if (!disposed && !options.signal?.aborted && (response.status === 401 || response.status === 403)) AdminAuth.reject(response.status, authPageRoot)
   if (!response.ok) {
     const error = new Error(payload?.error?.message || payload?.message || `요청을 처리하지 못했습니다. (${response.status})`)
     error.status = response.status
@@ -136,7 +170,10 @@ function renderList(items) {
     button.dataset.id = item.id
     button.setAttribute('aria-pressed', String(selectedId === item.id))
     button.innerHTML = `<span class="change-list-main"><strong>${escapeHtml(item.name || '이름 없는 화장실')}</strong>${statusBadge(item.status)}</span><span class="change-list-fields">${changedFields(item)}</span><span class="change-list-meta"><span>${escapeHtml(item.managementNumber || `TOILET #${item.toiletId}`)} · ${number(item.receiptCount)}회 수신</span><span>최근 ${escapeHtml(date(item.lastReceivedAt))}</span></span>`
-    button.addEventListener('click', () => { if (!saving) void loadDetail(item.id) })
+    button.addEventListener('click', () => {
+      if (saving || (selectedId === item.id && (detailReady || detailAbort))) return
+      if (!dirty || window.confirm('작성한 결정과 사유를 버리고 다른 후보를 열까요?')) void loadDetail(item.id)
+    })
     target.append(button)
   }
 }
@@ -167,30 +204,48 @@ function pagination() {
   append('맨뒤', totalPages - 1, currentPage >= totalPages - 1, 'last')
 }
 
-async function loadList(page = 0) {
-  const sequence = ++listSequence
+async function loadList(page = 0, { refresh = false, completed = null, initial = false } = {}) {
+  if (disposed || saving) return
+  stopList()
+  const sequence = listSequence
+  const selectionAtStart = detailSequence
+  listAbort = new AbortController()
   $('change-review-workspace').setAttribute('aria-busy', 'true')
   $('change-list-status').className = `change-list-status${DEMO ? ' is-demo' : ''}`
   $('change-list-status').textContent = DEMO ? '프리뷰 화면 예시를 불러오는 중입니다.' : '변경 후보를 불러오는 중입니다.'
   try {
-    const data = DEMO ? demoPage(page) : await request(`/api/admin/v1/public-data-change-reviews?${listParameters(page)}`)
+    const data = DEMO ? demoPage(page) : await request(`/api/admin/v1/public-data-change-reviews?${listParameters(page)}`, { signal:listAbort.signal })
     if (sequence !== listSequence) return
     currentPage = Number(data.page || 0)
     totalPages = Number(data.totalPages || 0)
+    if (page > 0 && page >= totalPages) return loadList(Math.max(0, totalPages - 1), { refresh, completed })
     renderSummary(data.summary)
     renderList(Array.isArray(data.items) ? data.items : [])
     pagination()
     $('change-list-status').textContent = DEMO ? `화면 설계 예시 ${number(data.totalElements)}건 · 운영 데이터가 아닙니다.` : `${stateLabels[$('change-status').value] || '전체'} ${number(data.totalElements)}건 · ${totalPages ? currentPage + 1 : 0}페이지`
-    const requested = selectedId || (data.items?.[0]?.id ?? null)
+    if (completed) $('change-list-status').textContent = `${completed.message} · ${$('change-list-status').textContent}`
+    syncChangeNotice()
+    // A filter updates the queue, never an in-progress decision or a more recent selection.
+    if (dirty || saving || selectionAtStart !== detailSequence) return
+    const visible = currentItems.some(item => item.id === selectedId)
+    if (initial && selectedId) return
+    if (visible && detailAbort && !completed) return
+    if (visible && detailReady && !refresh) return
+    const next = completed && currentItems.find(item => item.status === 'PENDING' && item.id !== completed.id)
+    const requested = next?.id ?? (visible ? selectedId : currentItems[0]?.id)
     if (requested) await loadDetail(requested)
+    else clearDetail(completed ? '현재 목록에서 검토할 항목이 없습니다.' : '조건에 맞는 변경 후보가 없습니다.')
   } catch (error) {
-    if (sequence !== listSequence) return
-    renderSummary()
-    renderList([])
-    $('change-pages').replaceChildren()
+    if (sequence !== listSequence || error.name === 'AbortError') return
+    if (!currentItems.length) {
+      $('change-list').replaceChildren()
+      $('change-pages').replaceChildren()
+    }
     $('change-list-status').className = 'change-list-status is-error'
-    $('change-list-status').textContent = error.status === 404 ? '변경 후보 API가 아직 연결되지 않았습니다.' : error.message
-    if (window.location.pathname.startsWith('/preview')) $('change-list').innerHTML = '<div class="change-empty-state"><strong>화면 구조는 준비되었습니다</strong><p>프리뷰 주소에 <b>?demo=1</b>을 붙이면 운영 데이터와 분리된 화면 예시를 볼 수 있습니다.</p></div>'
+    $('change-list-status').textContent = (completed ? completed.message + ' · ' : '') +
+      (error.status === 404 ? '변경 후보 API가 아직 연결되지 않았습니다.' : error.message) +
+      (currentItems.length ? ' 이전 목록을 표시합니다.' : '')
+    if (!currentItems.length && window.location.pathname.startsWith('/preview')) $('change-list').innerHTML = '<div class="change-empty-state"><strong>화면 구조는 준비되었습니다</strong><p>프리뷰 주소에 <b>?demo=1</b>을 붙이면 운영 데이터와 분리된 화면 예시를 볼 수 있습니다.</p></div>'
   } finally {
     if (sequence === listSequence) $('change-review-workspace').setAttribute('aria-busy', 'false')
   }
@@ -203,7 +258,7 @@ function valueRows(value, changed, highlight, facilityName) {
     [['JIBUN_ADDRESS'], '지번 주소', value?.jibunAddress || '없음', 'address'],
   ]
   if(facilityName!=null)rows.unshift([['NAME'],'시설명',facilityName,'name'])
-  return rows.map(([keys, label, text, type]) => `<div class="change-value-row is-${type}"><dt>${label}</dt><dd${highlight && keys.some(key => changed.includes(key)) ? ' class="is-changed"' : ''}>${escapeHtml(text)}</dd></div>`).join('')
+  return rows.map(([keys, label, text, type]) => `<div class="change-value-row is-${type}" data-changed="${keys.some(key => changed.includes(key))}"><dt>${label}${highlight && keys.some(key => changed.includes(key)) ? '<small class="change-diff-badge">변경</small>' : ''}</dt><dd${highlight && keys.some(key => changed.includes(key)) ? ' class="is-changed"' : ''}>${escapeHtml(text)}</dd></div>`).join('')
 }
 
 function historyMarkup(items = []) {
@@ -217,23 +272,23 @@ function detailMarkup(detail) {
   const issues = Array.isArray(detail.validation?.issues) ? detail.validation.issues : []
   const pending = review.status === 'PENDING'
   const hidden = detail.hiddenContext
-  return `<header class="change-detail-head"><div><span class="change-section-kicker">CHANGE #${escapeHtml(review.id)} · TOILET #${escapeHtml(review.toiletId)}</span><h2>${escapeHtml(review.name || '이름 없는 화장실')}</h2><p>${escapeHtml(review.managementNumber || '관리번호 없음')} · ${escapeHtml(detail.dataSource || '공공데이터')} · 최초 ${escapeHtml(date(review.firstReceivedAt))}</p></div>${statusBadge(review.status)}</header>
+  return `<header class="change-detail-head"><div><span class="change-section-kicker">후보 #${escapeHtml(review.id)} · 시설 #${escapeHtml(review.toiletId)}</span><h2>${escapeHtml(review.name || '이름 없는 화장실')}</h2><p>${escapeHtml(review.managementNumber || '관리번호 없음')} · ${escapeHtml(detail.dataSource || '공공데이터')} · 최초 ${escapeHtml(date(review.firstReceivedAt))}</p></div>${statusBadge(review.status)}</header>
     ${ISOLATED_DUPLICATE_PREVIEW ? '<div class="change-validation-alert"><strong>분리된 기능 검증 프리뷰</strong><span>실제 시설 정보 사본과 시험용 변경 후보입니다. 운영 데이터는 변경하지 않습니다.</span><a href="/duplicate-names.html">중복 이름 관리로</a></div>' : ''}
     ${hidden ? `<section class="change-validation-alert"><strong>중복 숨김 시설 · 대표 #${escapeHtml(hidden.representativeToiletId)}</strong><span>숨김 근거: ${escapeHtml(hidden.reason)}</span><span>숨김 시각: ${escapeHtml(date(hidden.hiddenAt))} · 현재 상태: ${escapeHtml(hidden.currentVisibility)}</span><span>당시 시설명: ${escapeHtml(hidden.baselineName)} → 수신 이름: ${escapeHtml(hidden.proposalName)}</span><span>변경을 반영해도 숨김은 유지됩니다. 숨김 해제는 중복 이름 관리에서 별도로 진행하세요.</span></section>` : ''}
     ${detail.isStale ? '<div class="change-stale-alert"><strong>다시 비교 필요</strong><span>후보를 연 뒤 현재 확정값이나 새 제안이 바뀌었습니다. 새로고침 후 결정해 주세요.</span></div>' : ''}
     ${issues.length ? `<div class="change-validation-alert"><strong>확인 필요</strong><span>${issues.map(issue => escapeHtml(issue.message)).join(' · ')}</span></div>` : ''}
-    <div class="change-comparison-head"><div><span class="change-section-kicker">VALUE COMPARISON</span><h3>현재 서비스 값과 수신 값 비교</h3></div><p>달라진 수신 값은 주황색으로 표시합니다.</p></div>
-    <section class="change-comparison-grid" aria-label="변경값 비교">
-      <article class="change-value-card current"><header><span>현재</span><div><small>CURRENT SERVICE</small><strong>현재 서비스 값</strong></div><time>${escapeHtml(date(detail.current?.confirmedAt))} 확정</time></header><dl>${valueRows(detail.current, changed, false, hidden?.currentName)}</dl></article>
-      <article class="change-value-card proposed"><header><span>수신</span><div><small>PUBLIC DATA RECEIVED</small><strong>공공데이터 수신 값</strong></div><time>${escapeHtml(date(detail.proposal?.providerUpdatedAt || review.lastReceivedAt))} 수신</time></header><dl>${valueRows(detail.proposal, changed, true, hidden?.proposalName)}</dl></article>
+    <div class="change-comparison-head"><div><h3>변경 내용 비교</h3></div><button type="button" id="change-compare-filter" class="secondary-button" aria-controls="change-values" aria-pressed="false">변경 항목만 보기</button></div>
+    <section id="change-values" class="change-comparison-grid" aria-label="변경값 비교">
+      <article class="change-value-card current"><header><span>현재</span><div><strong>현재 서비스 값</strong></div><time>${escapeHtml(date(detail.current?.confirmedAt))} 확정</time></header><dl>${valueRows(detail.current, changed, false, hidden?.currentName)}</dl></article>
+      <article class="change-value-card proposed"><header><span>수신</span><div><strong>공공데이터 수신 값</strong></div><time>${escapeHtml(date(detail.proposal?.providerUpdatedAt || review.lastReceivedAt))} 수신</time></header><dl>${valueRows(detail.proposal, changed, true, hidden?.proposalName)}</dl></article>
     </section>
     <section class="change-work-grid">
       <div>
-        <article class="change-map-card"><header class="change-card-title"><span>지도</span><div><small>LOCATION COMPARISON</small><h3>현재 위치와 제안 위치</h3></div></header><div class="change-map-legend"><span>현재 서비스 위치</span><span>공공데이터 제안 위치</span></div><div id="change-map" class="change-map"><p>지도를 준비하는 중입니다.</p></div><p id="change-map-distance" class="change-map-distance">두 위치의 거리를 계산하는 중입니다.</p></article>
-        <article class="change-receipt-card"><header class="change-card-title"><span>수신</span><div><small>RECEIPT EVIDENCE</small><h3>배치 수신 근거</h3></div></header><dl><dt>실행 식별자</dt><dd>${escapeHtml(detail.receipt?.batchExecutionKey || '없음')}</dd><dt>최근 수신</dt><dd>${escapeHtml(date(detail.receipt?.receivedAt))}</dd><dt>반복 수신</dt><dd>${number(detail.receipt?.receiptCount || review.receiptCount)}회</dd><dt>처리 결과</dt><dd>${escapeHtml(detail.receipt?.result || '확인 전')}</dd><dt>입력 해시</dt><dd>${escapeHtml(detail.receipt?.inputHash || '없음')}</dd></dl></article>
+        <article class="change-map-card"><header class="change-card-title"><span>지도</span><div><h3>현재 위치와 제안 위치</h3></div></header><div class="change-map-legend"><span>현재 서비스 위치</span><span>공공데이터 제안 위치</span></div><div id="change-map" class="change-map"><p>지도를 준비하는 중입니다.</p></div><p id="change-map-distance" class="change-map-distance">두 위치의 거리를 계산하는 중입니다.</p></article>
+        <details class="change-receipt-card"><summary>배치 수신 근거</summary><dl><dt>후보 / 시설</dt><dd>#${escapeHtml(review.id)} / #${escapeHtml(review.toiletId)}</dd><dt>실행 식별자</dt><dd>${escapeHtml(detail.receipt?.batchExecutionKey || '없음')}</dd><dt>최근 수신</dt><dd>${escapeHtml(date(detail.receipt?.receivedAt))}</dd><dt>반복 수신</dt><dd>${number(detail.receipt?.receiptCount || review.receiptCount)}회</dd><dt>처리 결과</dt><dd>${escapeHtml(detail.receipt?.result || '확인 전')}</dd><dt>입력 해시</dt><dd>${escapeHtml(detail.receipt?.inputHash || '없음')}</dd></dl></details>
       </div>
-      <article class="change-decision-card"><header class="change-card-title"><span>결정</span><div><small>ADMIN DECISION</small><h3>서비스 반영 결정</h3></div></header>
-        ${pending ? `<div class="change-decision-stack"><div class="change-decision-options"><label class="change-decision-option"><input type="radio" name="change-decision" value="APPLY"/><span><strong>변경 반영</strong><small>검증된 제안 좌표와 두 주소를 함께 반영합니다.</small></span></label><label class="change-decision-option"><input type="radio" name="change-decision" value="KEEP_CURRENT"/><span><strong>현재 값 유지</strong><small>이 확정 기준과 제안에는 기존 값을 유지합니다.</small></span></label><label class="change-decision-option"><input type="radio" name="change-decision" value="DEFER"/><span><strong>나중에 검토</strong><small>값을 바꾸지 않고 대기 상태로 남깁니다.</small></span></label></div><label class="change-decision-note"><span>결정 사유</span><textarea id="change-decision-note" maxlength="500" placeholder="확인한 근거를 남겨 주세요."></textarea></label><p id="change-decision-status" class="change-decision-status" role="status">후보 버전 ${escapeHtml(review.version)} · 결정 시 최신 상태를 다시 확인합니다.</p><button id="change-decision-submit" class="change-decision-button" type="button" disabled>결정 선택</button></div>` : '<p class="change-list-status">처리가 끝난 후보입니다. 아래 결정 이력에서 결과를 확인할 수 있습니다.</p>'}
+      <article class="change-decision-card"><header class="change-card-title"><span>결정</span><div><h3>서비스 반영 결정</h3></div></header>
+        ${pending ? `<div class="change-decision-stack"><div class="change-decision-options"><label class="change-decision-option"><input type="radio" name="change-decision" value="APPLY"/><span><strong>변경 반영</strong><small>확인한 변경 내용을 서비스에 반영합니다.</small></span></label><label class="change-decision-option"><input type="radio" name="change-decision" value="KEEP_CURRENT"/><span><strong>현재 값 유지</strong><small>이 확정 기준과 제안에는 기존 값을 유지합니다.</small></span></label><label class="change-decision-option"><input type="radio" name="change-decision" value="DEFER"/><span><strong>나중에 검토</strong><small>값을 바꾸지 않고 대기 상태로 남깁니다.</small></span></label></div><label class="change-decision-note"><span>결정 사유</span><textarea id="change-decision-note" maxlength="500" placeholder="확인한 근거를 남겨 주세요."></textarea></label><p id="change-decision-status" class="change-decision-status" role="status">후보 버전 ${escapeHtml(review.version)} · 결정 시 최신 상태를 다시 확인합니다.</p><button id="change-decision-submit" class="change-decision-button" type="button" disabled>결정 선택</button></div>` : '<p class="change-list-status">처리가 끝난 후보입니다. 아래 결정 이력에서 결과를 확인할 수 있습니다.</p>'}
       </article>
     </section>
     <details class="change-history"><summary>이전 결정 이력 ${number(detail.decisionHistory?.length || 0)}건</summary>${historyMarkup(detail.decisionHistory)}</details>`
@@ -241,32 +296,51 @@ function detailMarkup(detail) {
 
 function updateUrl(id) {
   const url = new URL(window.location.href)
-  url.searchParams.set('reviewId', String(id))
+  if (id == null) url.searchParams.delete('reviewId')
+  else url.searchParams.set('reviewId', String(id))
   window.history.replaceState(null, '', url)
 }
 
 async function loadDetail(id) {
-  if (saving) return
+  if (saving || disposed) return
+  detailAbort?.abort()
+  detailAbort = new AbortController()
+  dirty = detailReady = false
   selectedId = Number(id)
+  syncChangeNotice()
   updateUrl(selectedId)
   document.querySelectorAll('.change-list-item').forEach(item => item.setAttribute('aria-pressed', String(Number(item.dataset.id) === selectedId)))
   const sequence = ++detailSequence
-  $('change-detail').innerHTML = '<div class="change-empty-state"><strong>비교 정보를 불러오는 중입니다</strong></div>'
+  $('change-detail').innerHTML = '<div class="change-empty-state"><strong>비교 정보를 불러오는 중입니다</strong><span class="admin-skeleton" aria-hidden="true"></span><span class="admin-skeleton" aria-hidden="true"></span></div>'
   try {
-    const detail = DEMO ? demoDetails[selectedId] : await request(`/api/admin/v1/public-data-change-reviews/${encodeURIComponent(selectedId)}`)
+    const detail = DEMO ? demoDetails[selectedId] : await request(`/api/admin/v1/public-data-change-reviews/${encodeURIComponent(selectedId)}`, { signal:detailAbort.signal })
     if (!detail) throw new Error('변경 후보를 찾지 못했습니다.')
     if (sequence !== detailSequence) return
     $('change-detail').innerHTML = detailMarkup(detail)
+    detailReady = true
+    $('change-detail').scrollTop = 0
+    const toggle = $('change-compare-filter')
+    const comparison = $('change-values')
+    const hasChanges = !!comparison.querySelector('[data-changed="true"]')
+    toggle.hidden = !hasChanges
+    const filterRows = () => {
+      comparison.classList.toggle('changes-only', hasChanges && showChangesOnly)
+      toggle.setAttribute('aria-pressed', String(hasChanges && showChangesOnly))
+    }
+    toggle.addEventListener('click', () => { showChangesOnly = !showChangesOnly; filterRows() })
+    filterRows()
     mountDecision(detail, sequence)
     void mountMap(detail, sequence)
   } catch (error) {
     if (sequence === detailSequence) $('change-detail').innerHTML = `<div class="change-empty-state"><strong>상세 정보를 불러오지 못했습니다</strong><p>${escapeHtml(error.message)}</p></div>`
+  } finally {
+    if (sequence === detailSequence) detailAbort = null
   }
 }
 
 function mountDecision(detail, sequence) {
   const submit = $('change-decision-submit')
-  if (!submit) return
+  if (!submit || detail.review.status !== 'PENDING') return
   const note = $('change-decision-note')
   const radios = [...document.querySelectorAll('input[name="change-decision"]')]
   const blocking = (detail.validation?.issues || []).some(issue => issue.blocking)
@@ -275,6 +349,10 @@ function mountDecision(detail, sequence) {
   const update = () => {
     const action = selectedAction()
     const needsNote = action && action !== 'DEFER'
+    dirty = Boolean(action || note.value.trim())
+    syncChangeNotice()
+    note.disabled = saving
+    radios.forEach(radio => { radio.disabled = saving })
     submit.textContent = action ? actionLabels[action] : '결정 선택'
     submit.className = `change-decision-button${action === 'KEEP_CURRENT' ? ' is-keep' : action === 'DEFER' ? ' is-defer' : ''}`
     submit.disabled = !action || saving || detail.isStale || (action === 'APPLY' && blocking) || (needsNote && !note.value.trim())
@@ -284,9 +362,10 @@ function mountDecision(detail, sequence) {
   note.addEventListener('input', update)
   submit.addEventListener('click', async () => {
     const action = selectedAction()
-    if (!action || !live() || saving) return
+    if (!action || !live() || saving || submit.disabled) return
     if (!window.confirm(`이 후보를 ‘${actionLabels[action]}’로 처리할까요?`)) return
     saving = true
+    $('change-refresh').disabled = true
     update()
     try {
       if (DEMO) {
@@ -297,13 +376,17 @@ function mountDecision(detail, sequence) {
       }
       if (!live()) return
       saving = false
-      await loadList(currentPage)
-      await loadDetail(detail.review.id)
+      $('change-refresh').disabled = false
+      const completed = { id:detail.review.id, message:`${detail.review.name || '선택한 시설'} · ${actionLabels[action]} 완료` }
+      clearDetail(completed.message)
+      await loadList(currentPage, { completed })
     } catch (error) {
-      if (live()) $('change-decision-status').textContent = error.status === 409 ? '후보가 변경되었습니다. 새로고침 후 다시 비교해 주세요.' : error.message
-    } finally {
+      if (!live()) return
       saving = false
-      if (live()) update()
+      $('change-refresh').disabled = false
+      update()
+      if (error.status === 409) detail.isStale = submit.disabled = true
+      $('change-decision-status').textContent = error.status === 409 ? '후보가 변경되었습니다. 내용을 확인한 뒤 목록을 새로고침해 주세요.' : error.message
     }
   })
 }
@@ -373,13 +456,37 @@ async function mountMap(detail, sequence) {
 }
 
 async function start() {
+  document.addEventListener('admin:before-route-change', () => {
+    disposed = true
+    stopList()
+    ++detailSequence
+    detailAbort?.abort()
+    document.removeEventListener('admin:will-route-change', guardChange)
+    window.removeEventListener('beforeunload', warnChange)
+  }, { once:true })
   try {
     if (!await AdminAuth.start(authPageRoot, { profileUrl: `${API_BASE}/api/v1/auth/me`, credentials: ISOLATED_DUPLICATE_PREVIEW ? 'omit' : 'include' })) return;
-    $('change-keyword').addEventListener('input', () => { window.clearTimeout(searchTimer); searchTimer = window.setTimeout(() => void loadList(0), 260) })
+    if (disposed) return
+    document.addEventListener('admin:will-route-change', guardChange)
+    window.addEventListener('beforeunload', warnChange)
+    const schedule = event => {
+      stopList()
+      if (!event.isComposing) searchTimer = window.setTimeout(() => void loadList(0), 260)
+    }
+    $('change-keyword').addEventListener('input', schedule)
+    $('change-keyword').addEventListener('compositionend', schedule)
+    $('change-keyword').addEventListener('keydown', event => {
+      if (event.key === 'Enter' && !event.isComposing) void loadList(0)
+    })
     $('change-status').addEventListener('change', () => void loadList(0))
     $('change-period').addEventListener('change', () => void loadList(0))
-    $('change-refresh').addEventListener('click', () => { void loadList(currentPage); if (selectedId) void loadDetail(selectedId) })
-    await loadList()
+    $('change-refresh').addEventListener('click', () => {
+      if (saving) return
+      if (dirty && !window.confirm('작성한 결정과 사유를 버리고 최신 정보를 불러올까요?')) return
+      if (dirty) clearDetail('최신 정보를 확인하고 있습니다.')
+      void loadList(currentPage, { refresh:true })
+    })
+    await Promise.all([selectedId && loadDetail(selectedId), loadList(0, { initial:true })])
   } catch {
     if (!authPageRoot.isConnected) return
     const status = document.getElementById('change-list-status')

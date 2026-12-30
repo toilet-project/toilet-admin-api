@@ -2,7 +2,7 @@ const authPageRoot = document.getElementById('quality-shell')
 const el = (id) => document.getElementById(id)
 const QUALITY_PREVIEW = location.hostname === 'preview.geupddong.com' && location.pathname.startsWith('/admin-duplicates/')
 const API_BASE = QUALITY_PREVIEW ? '/admin-duplicates' : 'https://api.geupddong.com'
-const PAGE_SIZE = 20
+const PAGE_SIZE = globalThis.AdminLoading?.rows(65, 295) ?? 20
 const initialGroupKey = new URLSearchParams(window.location.search).get('groupKey')
 let groups = []
 let page = 0
@@ -872,6 +872,7 @@ async function loadGroups(targetPage = 0, clearDetail = false) {
   const status = el('quality-status-text')
   status.className = 'status'
   status.textContent = '중복 좌표를 불러오는 중입니다.'
+  globalThis.AdminLoading?.start(el('quality-list'), PAGE_SIZE)
   if (clearDetail) closeDetail()
   try {
     const query = new URLSearchParams({ keyword: el('quality-search').value.trim(), status: el('quality-status').value, page: String(Math.max(targetPage, 0)), size: String(PAGE_SIZE) })
@@ -899,7 +900,10 @@ async function loadGroups(targetPage = 0, clearDetail = false) {
     status.className = 'status is-error'
     status.textContent = error.message
   } finally {
-    if (groupListController === controller) groupListController = null
+    if (groupListController === controller) {
+      groupListController = null
+      globalThis.AdminLoading?.finish(el('quality-list'))
+    }
   }
 }
 

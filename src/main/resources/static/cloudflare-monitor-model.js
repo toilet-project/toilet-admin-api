@@ -10,6 +10,7 @@
     return at < end ? new Date(at).toISOString() : null
   }
   function assess(usage, report, budget, {usagePending=false,monitoringPending=false,states={}}={}) {
+    // A failed refresh can leave the last value visible, but it cannot trigger a new budget alert.
     if (states.usage?.status === 'error') usage = null
     const alerts = []
     const add = (id, title, detail, tab='overview', level='warn') => alerts.push({id,title,detail,tab,level})
@@ -56,13 +57,30 @@
     bots:'/api/admin/v1/service-analytics/origin-bots?range=today',
     host:'/api/admin/v1/operations/host?days=7'
   }
+  // Check every source that can trigger an overview alert. Extra tables belong to their own views.
+  const overviewKeys = ['usage','r2','workers','d1','traffic','objects','refresh']
+  const cycleEnd = usage => Date.parse(usage?.usagePeriodEnd) + 864e5
+  function needsLoad(key, state, now = Date.now()) {
+    if (state?.status !== 'loaded') return state?.status === 'idle'
+    if (now - state.receivedAt >= 300000) return true
+    if (key !== 'usage' && !sectionKeys.includes(key)) return false
+    if (now - Date.parse(state.checkedAt) >= 300000) return true
+    // The billing API uses the last included day. A monitoring hour closes 15 minutes late.
+    return key === 'usage' ? now >= cycleEnd(state) : now >= Date.parse(state.end) + 75 * 60000
+  }
+  function sourcesFor(tab, section) {
+    if (tab === 'overview') return overviewKeys
+    if (tab === 'cost') return ['usage']
+    if (section === 'd1') return ['d1','storage']
+    if (section === 'operations') return ['operations','host']
+    return Object.hasOwn(endpoints,section) ? [section] : []
+  }
   function createLoader({fetchJson,onChange}) {
     const bundle={monitoring:{sections:{}}}, states=Object.fromEntries(Object.keys(endpoints).map(key=>[key,{status:'idle'}]))
     function publish() { onChange(bundle,states) }
     async function load(keys=Object.keys(endpoints)) {
       const selected=keys.filter(key=>endpoints[key]&&states[key].status!=='loading')
-      // The end date is inclusive. Do not carry the previous bill into a new cycle.
-      if (selected.includes('usage') && Date.now() >= Date.parse(bundle.usage?.usagePeriodEnd) + 864e5) delete bundle.usage
+      if (selected.includes('usage') && Date.now() >= cycleEnd(bundle.usage)) delete bundle.usage
       for(const key of selected) states[key]={...states[key],status:'loading',message:null}
       publish()
       await Promise.allSettled(selected.map(async key=>{
@@ -79,7 +97,8 @@
             bundle.monitoring={...bundle.monitoring,checkedAt:response.checkedAt,start:response.start,end:response.end,
               sections:{...bundle.monitoring.sections,[key]:section}}
           } else bundle[key]=response
-          states[key]={status:'loaded',checkedAt:response.checkedAt||response.generatedAt||new Date().toISOString(),start:response.start,end:response.end}
+          states[key]={status:'loaded',receivedAt:Date.now(),checkedAt:response.checkedAt||response.generatedAt||new Date().toISOString(),
+            start:response.start,end:response.end,usagePeriodEnd:response.usagePeriodEnd}
         } catch(error) {
           // Keep the last successful value in memory, explicitly marked as stale by the view.
           states[key]={...states[key],status:'error',message:error.message||'조회에 실패했습니다.'}
@@ -90,7 +109,7 @@
     }
     return {load,bundle,states}
   }
-  const model={ratio,section,exhaustion,assess,createLoader}
+  const model={ratio,section,exhaustion,assess,createLoader,sourcesFor,needsLoad}
   globalThis.CloudflareMonitorModel=model
   if(typeof module!=='undefined') module.exports=model
 })()

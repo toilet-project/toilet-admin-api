@@ -7,9 +7,10 @@ const html = readFileSync(new URL('../src/main/resources/static/reports.html', i
 
 test('report queue has a bounded desktop width without overriding the mobile stack', () => {
   const desktop = css.slice(css.indexOf('@media (min-width: 761px)'), css.indexOf('.report-resolution {'))
-  assert.match(desktop, /\.admin-page \.report-review-shell \{ max-width: 1600px; \}/)
-  assert.match(desktop, /\.report-review-shell \.review-layout \{ grid-template-columns: 260px minmax\(0, 1fr\); \}/)
-  assert.match(desktop, /:root\[data-admin-compact\] \.report-review-shell \.review-layout \{ grid-template-columns: 240px minmax\(0, 1fr\); \}/)
+  const shared = readFileSync(new URL('../src/main/resources/static/admin-responsive.css', import.meta.url), 'utf8')
+  assert.match(shared, /--work-list-width:clamp\(320px,24%,370px\)/)
+  assert.match(shared, /@media \(min-width:1101px\) \{\s*\.admin-frame main\.dashboard-shell :is\(\.review-layout,[^{]*\{\s*grid-template-columns:var\(--work-list-width\) minmax\(0,1fr\)/)
+  assert.doesNotMatch(desktop, /(?:\.report-review-shell \{ max-width|\.review-layout \{ grid-template-columns)/)
   assert.equal(css.replace(desktop, '').includes('.review-layout'), false)
 })
 

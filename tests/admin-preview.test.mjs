@@ -1,6 +1,6 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {readFileSync, mkdtempSync} from 'node:fs'
+import {readFileSync, mkdtempSync, readdirSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {execFileSync} from 'node:child_process'
@@ -53,6 +53,16 @@ test('old preview links redirect to the existing preview; auth/API paths are ret
 test('build preserves API routes while keeping navigation, fonts and runtime in preview',()=>{
   const output = mkdtempSync(join(tmpdir(),'admin-preview-'))
   execFileSync(process.execPath,['scripts/build-admin-preview.mjs',output])
+  for (const file of readdirSync(join(output,'preview')).filter(name=>name.endsWith('.html') && name!=='responsive-screen.html')) {
+    const page=readFileSync(join(output,'preview',file),'utf8')
+    const scripts=[...page.matchAll(/<script\b[^>]*src="\/preview\/([^"?]+)[^"]*"[^>]*>/g)]
+    assert.ok(scripts.some(([,name])=>name==='admin-session.js'),file+' session controls')
+    assert.ok(scripts.some(([tag])=>tag.includes('data-admin-route')),file+' page bootstrap')
+    for (const [tag,name] of scripts) {
+      const shared=/^admin-(?:session|shell|auth|responsive|preview-runtime)\.js$/.test(name)
+      assert.equal(tag.includes('data-admin-route'),!shared,file+' '+name)
+    }
+  }
   const html=readFileSync(join(output,'preview/toilets.html'),'utf8')
   assert.ok(html.indexOf('admin-preview-runtime.js')<html.indexOf('admin-shell.js'))
   assert.match(html,/returnTo=adminPreview/)
@@ -65,4 +75,9 @@ test('build preserves API routes while keeping navigation, fonts and runtime in 
   assert.doesNotMatch(shell,/\/preview\/api\//)
   assert.match(readFileSync(join(output,'preview/brand.css'),'utf8'),/\/preview\/brand\/jua/)
   assert.ok(readFileSync(join(output,'preview/brand/jua/geupddong.ttf')).length>100)
+  const font='brand/pretendard-1.3.9/PretendardVariable.woff2'
+  assert.ok(html.includes('href="/preview/'+font+'" as="font"'))
+  assert.ok(readFileSync(join(output,'preview/admin-responsive.css'),'utf8').includes("url('/preview/"+font+"')"))
+  assert.equal(readFileSync(join(output,'preview',font)).subarray(0,4).toString(),'wOF2')
+  assert.match(readFileSync(join(output,'preview/brand/pretendard-1.3.9/LICENSE.txt'),'utf8'),/SIL OPEN FONT LICENSE/)
 })

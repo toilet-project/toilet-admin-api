@@ -68,11 +68,12 @@ function renderPages(data) {
   add('다음', current + 1, current === data.totalPages - 1, 'next'); add('맨뒤', data.totalPages - 1, current === data.totalPages - 1, 'last')
 }
 
+const patternSize = globalThis.AdminLoading?.rows(98, 275, 15) ?? 15
 async function loadList(nextPage = 0) {
   const sequence = ++listSequence
   $('opening-hours-workspace').setAttribute('aria-busy','true')
   try {
-    const query = new URLSearchParams({ status:$('opening-hours-filter').value, keyword:$('opening-hours-keyword').value.trim(), page:String(nextPage), size:'15' })
+    const query = new URLSearchParams({ status:$('opening-hours-filter').value, keyword:$('opening-hours-keyword').value.trim(), page:String(nextPage), size:String(patternSize) })
     const data = await request(`/api/admin/v1/opening-hours/patterns?${query}`)
     if (sequence !== listSequence) return
     page = data.page

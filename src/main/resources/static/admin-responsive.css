@@ -1,3 +1,17 @@
+/* The interface uses the same local variable font on every route, including SVG charts. */
+@font-face {
+  font-family:'Pretendard';
+  src:url('/brand/pretendard-1.3.9/PretendardVariable.woff2') format('woff2');
+  font-style:normal;
+  font-weight:100 900;
+  font-display:swap;
+}
+:root {
+  --ui-font:'Pretendard', 'Noto Sans KR', 'Malgun Gothic', system-ui, sans-serif;
+  font-family:var(--ui-font);
+}
+body:is(.dashboard-home,.admin-page) :is(input,textarea,select,option,button,table,svg text) { font-family:var(--ui-font) }
+
 /* Desktop rules stay in the existing page styles. This layer is activated only
    when the browser is narrow or short, and uses live panels rather than copies. */
 .admin-menu-toggle,.admin-menu-backdrop,.admin-view-tabs { display:none; }
@@ -152,8 +166,7 @@
 /* Monitoring and management: keep useful information near the top. */
 :root[data-admin-compact] .home-card { padding:15px 17px; }
 :root[data-admin-compact] .home-top-grid,:root[data-admin-compact] .home-review-grid { gap:12px; }
-:root[data-admin-compact] .home-host-gauge { width:52px; height:52px; }
-:root[data-admin-compact] .home-host-network { margin-top:8px; padding:7px 9px; }
+:root[data-admin-compact] .home-host-network { margin-top:10px; padding:8px 10px; }
 :root[data-admin-compact] .home-card-heading { margin-bottom:9px; }
 :root[data-admin-compact] .home-review-section { margin-top:14px; }
 :root[data-admin-compact] .home-bottom-grid { grid-template-columns:minmax(0,1.7fr) minmax(280px,1fr); }
@@ -252,7 +265,7 @@
   :root[data-admin-compact] .dashboard-shell { padding:12px 10px 24px; }
   :root[data-admin-compact] .page-header { flex-wrap:wrap; }
   :root[data-admin-compact] .page-header h1 { font-size:22px; }
-  :root[data-admin-compact] .toilet-data-layout { grid-template-columns:minmax(0,1fr); grid-template-rows:300px auto minmax(440px,auto); }
+  :root[data-admin-compact] .toilet-data-layout { grid-template-columns:minmax(0,1fr); grid-template-rows:clamp(300px,calc(580px - 70vw),364px) auto minmax(440px,auto); }
   :root[data-admin-compact] .toilet-list-pane { grid-row:1; }
   :root[data-admin-compact] .toilet-data-layout > .admin-view-tabs { grid-row:2; margin-top:8px; }
   :root[data-admin-compact] :is(.toilet-map-card,.toilet-editor-card) { grid-row:3; }
@@ -271,3 +284,408 @@
   :root[data-admin-compact] .cm-stat strong { font-size:24px; }
   :root[data-admin-compact] .table-wrap table { min-width:620px; }
 }
+
+/* Layout placeholders are decorative. The nearby status owns the announcement. */
+:where(.admin-skeleton) {
+  display:block; height:1em; width:100%; border-radius:6px; pointer-events:none;
+  background:linear-gradient(100deg,#ebf0ed 25%,#f5f8f6 45%,#ebf0ed 65%);
+  background-size:230% 100%; animation:admin-sweep 1.65s linear infinite;
+}
+@keyframes admin-sweep { from {background-position:130% 0} to {background-position:-90% 0} }
+.admin-loading-row .admin-skeleton { height:11px; width:72%; }
+.admin-loading-row:nth-child(even) .admin-skeleton { width:58%; }
+.admin-loading-row td:first-child .admin-skeleton { height:14px; }
+.admin-loading-row:not(tr) { display:grid; align-content:center; gap:8px; min-height:62px; padding:12px; border-bottom:1px solid var(--admin-line); }
+.admin-loading-row:not(tr) .admin-skeleton:last-child { width:42%; height:9px; }
+@keyframes admin-progress-show { from {opacity:0} to {opacity:1} }
+.admin-route-error { position:absolute; top:calc(100% + 8px); right:16px; z-index:10; padding:12px 16px; border:1px solid var(--ui-border); border-radius:8px; background:#fff; color:var(--ui-ink); font-size:14px }
+.admin-frame[aria-busy="true"] .admin-topbar::after {
+  content:""; position:absolute; bottom:0; left:0; right:0; height:2px;
+  background:linear-gradient(90deg,transparent,var(--ui-accent),transparent); background-size:200% 100%;
+  animation:admin-progress-show .1s .16s both, admin-sweep 1.3s linear infinite;
+}
+.admin-page .quality-panel-loading::after {
+  content:""; display:block; width:85%; height:50px; margin:14px auto; border-radius:8px;
+  background:var(--admin-soft); box-shadow:0 60px 0 var(--admin-soft),0 120px 0 var(--admin-soft);
+}
+@media (prefers-reduced-motion:reduce) {
+  .admin-page .admin-skeleton, .admin-page .region-list-skeleton, .admin-page .opening-hours-skeleton,
+  .admin-frame[aria-busy="true"] .admin-topbar::after { animation:none !important; }
+}
+.admin-page .admin-notification i { display:none }
+.admin-page .admin-notification::after { content:none }
+.admin-page #security-shell .admin-panel-inactive { display:none !important }
+.admin-page #security-shell .admin-view-tabs { display:flex; width:fit-content; gap:5px; padding:4px; background:#e6efe9; border:1px solid #dbe8df; border-radius:9px; margin:0 }
+.admin-page #security-shell .admin-view-tabs button { padding:6px 16px; color:#3c5c4c; font-size:13px }
+.admin-page #security-shell .admin-view-tabs button[aria-selected="true"] { color:var(--admin-accent) }
+:is(#members-list-panel,#security-shell,#batch-shell) tbody[aria-busy="true"] > tr:not(.admin-loading-row) { opacity:.58 }
+.admin-page #announcement-list .admin-loading-row { grid-template-columns:15% 1fr; min-height:74px }
+#announcement-list .admin-loading-row span:nth-child(2) { width:80% }
+.admin-page #announcement-status { min-height:1.6em }
+.admin-page :is(#members-shell,#security-shell,#batch-shell) .status { min-height:20px; margin:6px 0; }
+.admin-page :is(#members-shell,#security-shell,#batch-shell) .report-pagination { min-height:36px; margin-top:9px }
+.admin-page :is(#members-shell,#security-shell,#batch-shell) th { position:sticky; top:0; z-index:1; background:#f4f8f5; }
+@media (min-width:761px) and (min-height:610px) {
+  .admin-page :is(#members-shell,#security-shell,#batch-shell) { display:flex; flex-direction:column; gap:9px; margin:0 auto; height:calc(100dvh - var(--admin-bar-height,var(--admin-topbar-height,59px))); min-height:0 }
+  .admin-page :is(#members-shell,#security-shell,#batch-shell) .page-header { margin:0; min-height:auto }
+  .admin-page :is(#members-shell,#security-shell,#batch-shell) .page-header :is(p,.eyebrow),
+  .admin-page :is(#members-list-panel,#security-shell) .panel-title { display:none }
+  .admin-page :is(#members-shell,#security-shell,#batch-shell) .panel:not([hidden],.admin-panel-inactive) {
+    display:flex; flex-direction:column; flex:1 1 auto; margin:0; min-height:290px; padding:14px 16px;
+  }
+  .admin-page :is(#members-shell,#security-shell,#batch-shell) .panel > :not(.table-wrap) { flex-shrink:0 }
+  .admin-page :is(#members-shell,#security-shell,#batch-shell) .table-wrap {
+    flex:1; min-height:100px; overflow:auto; max-height:none; scrollbar-width:thin; scrollbar-gutter:stable; overscroll-behavior:contain;
+  }
+  .admin-page :is(#members-shell,#security-shell,#batch-shell) :is(.security-toolbar,.history-toolbar) { margin:0; flex-wrap:wrap; row-gap:6px }
+  .admin-page :is(#members-shell,#security-shell,#batch-shell) .table-wrap td { padding:5px 10px; height:56px }
+  .admin-page #batch-shell .table-wrap td { height:48px }
+  .admin-page :is(#members-shell,#security-shell) .table-wrap td > :is(small,strong) { line-height:1.4 }
+  .admin-page .feature-directory-summary { display:none }
+  .admin-page .feature-item { min-height:52px; padding:6px 10px }
+  .admin-page .feature-items { gap:4px }
+  .admin-page .feature-group { padding:14px; margin-bottom:12px }
+  .admin-page .feature-group-head { margin-bottom:9px }
+}
+@media (min-width:761px) and (max-height:850px) {
+  :root[data-admin-compact] .admin-sidebar { gap:8px; padding-block:8px }
+  :root[data-admin-compact] .admin-nav-link { min-height:31px; padding-block:5px }
+  :root[data-admin-compact] .admin-nav-group { gap:2px }
+  :root[data-admin-compact] .admin-nav-group + .admin-nav-group { padding-top:6px }
+  .admin-page .feature-items .feature-item { min-height:44px }
+}
+@media (max-width:760px) {
+  .admin-page :is(#security-shell,#members-shell,#batch-shell) .report-pagination { position:sticky; bottom:0; background:white; padding:6px; z-index:2 }
+}
+
+.member-rank-distribution .admin-skeleton { height:105px }
+.member-rank-results[aria-busy="true"] .member-rank-table { opacity:.6 }
+@media (min-width:761px) and (min-height:610px) {
+  .admin-page #members-ranking-panel .member-rank-table,
+  .admin-page #members-ranking-panel .member-rank-results:has(.admin-loading-row) {
+    max-height:max(184px, calc(100dvh - 540px)); overflow:auto; scrollbar-gutter:stable;
+  }
+  .admin-page #members-ranking-panel .panel { min-height:0; padding:10px 14px }
+  .admin-page #members-ranking-panel .panel-title { display:none }
+  .admin-page #members-ranking-panel .member-rank-note { margin:3px 0 }
+  .admin-page #members-ranking-panel .member-rank-bucket { padding:8px }
+}
+
+.region-detail-loading { height:clamp(200px,45dvh,600px); margin-top:12px }
+
+@media (min-width:1100px) and (max-height:850px) {
+  .admin-page .features-shell .feature-groups { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); grid-template-rows:auto 1fr; gap:12px; align-items:start }
+  .admin-page .features-shell .feature-group { margin:0; min-width:0 }
+  .admin-page .features-shell .feature-group:nth-child(2) { grid-column:2; grid-row:1 / span 2 }
+  .admin-page .features-shell .feature-group:nth-child(3) { grid-column:3; grid-row:1 / span 2 }
+  .admin-page .features-shell .feature-item { grid-template-columns:32px minmax(0,1fr) 14px; min-height:50px; gap:8px }
+  .admin-page .features-shell .feature-item-icon { width:32px; height:32px }
+}
+@media (max-width:760px) {
+  .admin-page .feature-directory-summary { display:none }
+  .admin-page .features-shell .feature-groups { column-count:1 }
+  .admin-page .features-shell .feature-group { padding:10px; margin-bottom:10px }
+  .admin-page .features-shell .feature-group-head { grid-template-columns:minmax(0,1fr); padding:7px 10px; margin:0 }
+  .admin-page .features-shell :is(.feature-group-icon,.feature-group-head p,.feature-item-copy small) { display:none }
+  .admin-page .features-shell .feature-items { gap:3px }
+  .admin-page .features-shell .feature-item { grid-template-columns:28px minmax(0,1fr) 14px; min-height:44px; padding:5px 8px; gap:8px }
+  .admin-page .features-shell .feature-item-icon { width:28px; height:28px }
+  :root[data-admin-compact] .admin-topbar .admin-search-wrap { flex:1; min-width:0 }
+  :root[data-admin-compact] .admin-topbar .admin-search { min-width:0 }
+  :root[data-admin-compact] .admin-topbar .admin-search input { min-width:0 }
+  :root[data-admin-compact] .admin-topbar .admin-preview-badge { padding:4px 6px; font-size:10px; white-space:normal; max-width:65px; line-height:1.2; flex-shrink:0 }
+}
+
+/* The top bar forwards refresh to the current members tab. */
+.admin-page .admin-frame[data-admin-navigation="ready"] #members-refresh { display:none }
+.admin-page #members-shell .members-tab-bar { margin:0 }
+@media (min-width:761px) and (max-width:1600px), (min-width:761px) and (max-height:760px) {
+  :root[data-admin-compact] .dashboard-home .home-header { justify-content:flex-end; margin:0 }
+  :root[data-admin-compact] .dashboard-home .home-toolbar { margin-top:4px }
+}
+@media (max-width:760px) {
+  :root[data-admin-compact] .admin-topbar .admin-session-action { padding:0 6px; font-size:12px }
+  :root[data-admin-compact] .admin-topbar .admin-preview-badge { font-size:0; min-width:0; padding:5px; gap:3px; max-width:none; white-space:nowrap }
+  :root[data-admin-compact] .admin-topbar .admin-preview-badge::after { content:"읽기 전용"; font-size:10px }
+  :root[data-admin-compact] .admin-topbar .admin-search-wrap:focus-within { position:absolute; z-index:5; inset:8px 8px auto 50px; background:white }
+  :root[data-admin-compact] .admin-topbar .admin-search-results { width:100% }
+  :root[data-admin-compact] .admin-topbar .admin-search { padding-inline:6px; min-width:30px }
+  :root[data-admin-compact] .admin-topbar .admin-search-wrap:not(:focus-within) input::placeholder { color:transparent }
+  :root[data-admin-compact] .admin-topbar .admin-search .admin-icon { flex-shrink:0 }
+  .admin-page :is(#members-shell,#security-shell,#batch-shell) .page-header { flex-direction:row; align-items:center; justify-content:space-between; margin-bottom:10px }
+  .admin-page :is(#members-shell,#security-shell,#batch-shell) .page-header p,
+  .admin-page :is(#members-list-panel,#security-shell) .panel-title { display:none }
+  .admin-page :is(#members-shell,#security-shell,#batch-shell) .panel { padding:10px; margin-top:8px }
+  .admin-page :is(#members-shell,#security-shell,#batch-shell) .table-wrap { max-height:max(250px,calc(100dvh - 430px)); overflow:auto }
+  .admin-page :is(#members-shell,#security-shell,#batch-shell) .table-wrap td { height:57px; padding:6px 10px }
+  :root[data-admin-compact] .admin-page #member-search { display:grid; grid-template-columns:minmax(0,1fr) max-content; gap:5px }
+  .admin-page #member-search input { grid-column:1/-1 }
+}
+@media (max-width:369px) {
+  :root[data-admin-compact] .admin-topbar .admin-notification { display:none }
+  :root[data-admin-compact] .admin-topbar .admin-session-controls { gap:3px }
+}
+
+.admin-review-back[hidden] { display:none }
+@media (max-width:760px) {
+  :root[data-admin-compact] [data-review-step] {
+    display:flex; flex-direction:column; height:auto; min-height:0; gap:5px;
+  }
+  .admin-review-back {
+    align-self:flex-start; min-height:40px; padding:6px 12px; border:1px solid #d8e6dd;
+    border-radius:8px; background:#fff; color:#1d7048; font:inherit; font-weight:600; cursor:pointer;
+  }
+  :root[data-admin-compact] [data-responsive-tabs="quality"],
+  :root[data-admin-compact] [data-review-step="list"] .quality-stack > section:not(.quality-list-column),
+  :root[data-admin-compact] [data-review-step="facilities"] .quality-list-column,
+  :root[data-admin-compact] [data-review-step="detail"] > :is(.quality-stack,.opening-hours-list-pane,.change-queue-pane),
+  :root[data-admin-compact] [data-review-step]:not([data-review-step="detail"]) > :is(.quality-pane,.opening-hours-detail,.change-detail-pane) { display:none !important }
+  :root[data-admin-compact] .quality-workbench > .quality-stack,
+  :root[data-admin-compact] .quality-workbench > .quality-pane,
+  :root[data-admin-compact] .change-review-layout > .change-queue-pane,
+  :root[data-admin-compact] .opening-hours-layout > .opening-hours-list-pane {
+    height:max(330px,calc(100dvh - 330px)); min-height:0; overflow:auto; flex:none
+  }
+}
+
+/* Shared page frame. Align the action bar, workspace and panel edges at each width. */
+:root {
+  --work-surface:#eef3f6;
+  --work-selected:#dfefe9;
+  --work-accent:#365f57;
+  --work-ink:#182f41;
+  --work-line:#b6c6ce;
+  --ui-line:#d4dcdf;
+  --ui-card-line:#aebbbf;
+  --ui-border:#adbabe;
+  --ui-divider:#e1e6e8;
+  --ui-soft:var(--work-surface);
+  --ui-tint:#e4efeb;
+  --ui-text:#354550;
+  --ui-muted:#56656f;
+  --ui-ink:var(--work-ink);
+  --ui-accent:#3f665e;
+  --ui-page:1540px;
+  --work-list-width:clamp(320px,24%,370px);
+  --ui-gutter:clamp(16px,1.7vw,28px);
+  --ui-gap:clamp(14px,1.1vw,20px);
+  --ui-radius:10px;
+  background:#fff;
+}
+body:is(.admin-page,.dashboard-home), .admin-frame, .admin-frame :is(.admin-workspace,.admin-sidebar,.admin-topbar,main.dashboard-shell),
+body :is(.auth-shell,.page-loading) { background-color:#fff }
+body:is(.admin-page,.dashboard-home) .admin-frame .admin-topbar {
+  background:#fff; border-bottom:1px solid var(--ui-line); box-shadow:none
+}
+body:is(.admin-page,.dashboard-home) .admin-frame .admin-sidebar {
+  background:#fff; border-right:1px solid var(--ui-line); box-shadow:none;
+}
+.admin-frame .admin-nav .admin-nav-link { border-radius:8px; color:var(--ui-text); font-weight:500 }
+.admin-frame .admin-nav .admin-nav-link[aria-current="page"] { color:white; font-weight:625; background:var(--ui-accent) }
+.admin-frame .admin-nav .admin-nav-link:not([aria-current=page]):hover { background:var(--ui-tint); color:var(--ui-accent) }
+.admin-frame .admin-topbar .admin-breadcrumb { font-size:12px; color:var(--ui-muted) }
+.admin-frame .admin-topbar .admin-breadcrumb strong { color:var(--ui-ink); font-size:13px; font-weight:600 }
+body .admin-frame .admin-topbar :is(.admin-refresh,.admin-search,.admin-session-time,.admin-session-action) { border-radius:8px; border-color:var(--ui-line); background-color:#fff }
+body .admin-frame .admin-topbar .admin-refresh { border-color:var(--ui-accent); background:var(--ui-accent); color:#fff; font-weight:600 }
+body .admin-frame .admin-topbar .admin-refresh:hover { background:#344f4b }
+.admin-frame .dashboard-shell :is(.panel,.home-card,.analytics-panel,.feature-group,.workspace-card,.member-ranking-panel) {
+  background-color:#fff; border-color:var(--ui-card-line); border-radius:var(--ui-radius); box-shadow:none
+}
+.admin-frame .dashboard-shell :is(h1,h2,h3) { color:var(--ui-ink); word-break:keep-all; overflow-wrap:anywhere }
+.admin-frame .dashboard-shell .page-header .eyebrow { display:none }
+.admin-frame .dashboard-shell .page-header h1 { margin:0; font-size:clamp(21px,1.35vw,25px); line-height:1.4; letter-spacing:-.3px; font-weight:665 }
+.admin-frame .dashboard-shell .page-header p:not(.eyebrow) { color:var(--ui-muted); line-height:1.62; font-size:13px }
+.admin-frame .dashboard-shell .page-header > div > p:not(.eyebrow) { margin:3px 0 0 }
+.admin-frame .dashboard-shell :is(.secondary-button,.secondary-link,.home-outline-link) { color:#395c55; border:1px solid #9cb3ac; border-radius:8px; background:#fff; font-weight:600; font-size:12px }
+.admin-frame .dashboard-shell :is(.secondary-button,.secondary-link,.home-outline-link):hover { background:#f2f7f4 }
+.admin-frame .dashboard-shell :is(.report-pagination,.member-rank-pagination) button { font-weight:550; font-variant-numeric:tabular-nums }
+.admin-frame .dashboard-shell :is(.review-toolbar,.quality-toolbar,.toilet-search-area,.analytics-controls) {
+  background:var(--work-surface); border-color:var(--work-line); border-radius:var(--ui-radius);
+}
+.admin-frame .dashboard-shell :is(.table-wrap,.member-rank-table) th { background:var(--ui-soft); font-size:13px; font-weight:625; color:var(--ui-ink) }
+.admin-frame .dashboard-shell :is(.table-wrap,.member-rank-table) td { border-color:var(--ui-divider); line-height:1.6 }
+.admin-frame .dashboard-shell .table-wrap tbody tr:hover { background:#f5faf7 }
+.admin-frame .dashboard-shell .table-wrap td :is(button,select) { white-space:normal; word-break:keep-all }
+.admin-frame .dashboard-shell :is(input[type=search],input[type=date],select,textarea) { border-color:var(--ui-border); border-radius:7px }
+.admin-frame .dashboard-shell :is(input,select,textarea,button,a):focus-visible { outline:2px solid #476a64; outline-offset:2px }
+@media (min-width:761px) {
+  .admin-frame .admin-workspace .admin-topbar { padding-inline:max(var(--ui-gutter),calc((100% - var(--ui-page))/2)) }
+  .admin-frame .admin-workspace main.dashboard-shell[data-admin-page] {
+    box-sizing:border-box; width:100%; max-width:calc(var(--ui-page) + 2 * var(--ui-gutter));
+    margin-inline:auto; padding-inline:var(--ui-gutter);
+  }
+  :root:not([data-admin-compact]) .admin-frame .admin-workspace main.dashboard-shell > .page-header,
+  .admin-frame .admin-workspace main.dashboard-shell > :is(.quality-workspace,.toilet-data-workspace,.change-review-workspace,.region-workspace,.opening-hours-workspace) {
+    width:100%; max-width:none; margin-inline:0
+  }
+  .admin-frame .admin-workspace main.dashboard-shell > .page-header { align-items:center }
+  .admin-frame .admin-workspace main.dashboard-shell > :is(.quality-workspace,.change-review-workspace,.toilet-data-workspace,.opening-hours-workspace,.region-workspace) {
+    border:0; box-shadow:none; padding:0; background:#fff; border-radius:0
+  }
+}
+@media (min-width:1601px) and (min-height:761px) {
+  .admin-frame .admin-workspace main.dashboard-shell[data-admin-page] { padding-block:20px; }
+  .admin-frame .admin-workspace main.dashboard-shell > .page-header { min-height:38px; margin:0 0 16px; }
+  .admin-frame :is(#members-shell,#security-shell,#batch-shell) { padding-block:20px; }
+  .admin-frame :is(#members-shell,#security-shell,#batch-shell) > .page-header { margin-bottom:7px; min-height:59px }
+  .admin-frame :is(#members-shell,#security-shell,#batch-shell) .page-header > div > p:not(.eyebrow) { display:block }
+  .admin-frame main.dashboard-shell:not(.home-shell) > .page-header { min-height:59px }
+  .admin-frame main.dashboard-shell > .page-header + .panel { margin-top:0 }
+  .admin-frame .admin-sidebar .admin-nav-group > p { font-size:12px; color:var(--ui-muted); font-weight:600; letter-spacing:0 }
+  .admin-frame .admin-sidebar .admin-nav-link { min-height:clamp(36px,3.7dvh,46px); padding-block:8px; font-size:14px }
+  body .admin-frame .admin-sidebar { gap:clamp(16px,2.2dvh,27px) }
+  body .admin-frame .admin-sidebar .admin-nav { gap:clamp(12px,1.2dvh,18px) }
+}
+@media (max-width:760px) {
+  .admin-frame .dashboard-shell .page-header > div > p:not(.eyebrow) { margin-top:2px; font-size:12px }
+  .admin-frame main.dashboard-shell .page-header { margin-bottom:10px }
+}
+
+/* Shared list navigation. Controls sit directly inside the panel instead of a second frame. */
+.admin-frame :is(#members-shell,#security-shell,#batch-shell) .table-wrap table {
+  table-layout:fixed; font-variant-numeric:tabular-nums
+}
+.admin-frame :is(#members-shell,#security-shell,#batch-shell) .table-wrap :is(th,td,td > strong,td > small),
+.admin-frame #members-shell .member-rank-table :is(td,td > strong) { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.admin-frame #members-shell .table-wrap table { min-width:750px }
+#members-list-panel th:nth-child(1) { width:22% }
+#members-list-panel th:nth-child(3) { width:100px }
+#members-list-panel th:nth-child(4) { width:144px }
+#members-list-panel th:nth-child(5) { width:194px }
+#security-shell .table-wrap table { min-width:940px }
+#security-shell .table-wrap table:has(#user-list) th:nth-child(1) { width:19% }
+#security-shell .table-wrap table:has(#user-list) th:nth-child(3) { width:96px }
+#security-shell .table-wrap table:has(#user-list) th:nth-child(4) { width:144px }
+#security-shell .table-wrap table:has(#user-list) th:nth-child(5) { width:194px }
+#security-shell .table-wrap table:has(#user-list) th:nth-child(6) { width:144px }
+#security-shell .table-wrap table:has(#audit-list) th:nth-child(1) { width:194px }
+#security-shell .table-wrap table:has(#audit-list) th:nth-child(2) { width:18% }
+#security-shell .table-wrap table:has(#audit-list) th:nth-child(3) { width:148px }
+#security-shell .table-wrap table:has(#audit-list) th:nth-child(4) { width:17% }
+#batch-shell .table-wrap table { min-width:1020px }
+#batch-shell th:first-child { width:188px }
+#batch-shell th:nth-child(2) { width:68px }
+#batch-shell th:nth-child(3) { width:86px }
+#batch-shell th:nth-child(4) { width:205px }
+#batch-shell :is(th,td):nth-child(n+5):nth-child(-n+8) { width:8%; text-align:right }
+.admin-frame [data-full-value] { cursor:help; text-decoration:underline dotted var(--ui-border); text-underline-offset:4px }
+.admin-frame [data-full-value]:is(:focus,:hover)::after {
+  content:attr(data-full-value); position:fixed; z-index:80; bottom:22px; left:50%; transform:translateX(-50%);
+  width:max-content; max-width:min(600px,88vw); padding:12px 16px; border:1px solid var(--ui-border);
+  border-radius:8px; background:var(--ui-ink); color:white; font:500 14px/1.6 var(--ui-font); pointer-events:none;
+  text-align:left; white-space:normal; overflow-wrap:anywhere;
+}
+.admin-frame :is(#members-shell,#security-shell,#batch-shell) :is(.security-toolbar,.history-toolbar) {
+  padding:9px 10px; border:0; border-radius:8px; background:var(--work-surface); box-shadow:none;
+}
+.admin-frame #security-shell .admin-view-tabs,
+.admin-frame #members-shell .members-tabs {
+  gap:5px; padding:0; border:0; border-bottom:1px solid var(--ui-line); width:100%; border-radius:0; background:#fff;
+}
+.admin-frame #members-shell .members-tabs button,
+.admin-frame #security-shell .admin-view-tabs button {
+  font-size:13px; min-height:38px; padding:6px 14px; border:0; border-bottom:2px solid transparent;
+  border-radius:0; background:#fff; box-shadow:none; color:var(--ui-muted); white-space:nowrap;
+}
+.admin-frame #members-shell .members-tabs button[aria-selected=true],
+.admin-frame #security-shell .admin-view-tabs button[aria-selected=true] {
+  color:var(--work-accent); font-weight:675; border-bottom-color:currentColor; background:var(--work-selected); border-radius:7px 7px 0 0;
+}
+.admin-frame .features-shell .feature-group .feature-item {
+  background:white; box-shadow:none; border:0; border-radius:0; border-top:1px solid var(--ui-divider);
+}
+.admin-frame .features-shell .feature-group .feature-item:is(:hover,:focus-visible) { background:var(--work-selected); transform:none }
+.admin-frame .features-shell .feature-group .feature-items { gap:0 }
+.admin-frame .features-shell .feature-group .feature-group-head { margin-bottom:8px }
+@media (min-width:1150px) and (min-height:950px) {
+  .admin-frame .features-shell .feature-group .feature-item { min-height:clamp(60px,7dvh,87px); padding:8px }
+  .admin-frame .features-shell .feature-group .feature-item-copy small { font-size:12px }
+}
+@media (min-width:1150px) and (max-height:949px) {
+  .admin-frame .features-shell .feature-groups { align-items:stretch }
+  .admin-frame .features-shell .feature-group { display:flex; flex-direction:column }
+  .admin-frame .features-shell .feature-group .feature-items { flex:1; grid-auto-rows:1fr }
+}
+
+/* Make selection, actions and column headings recognisable on a white surface. */
+.admin-frame .admin-nav-link[aria-current=page] :is(.admin-icon,.admin-nav-meta) { color:inherit }
+.admin-frame .admin-nav-link[aria-current=page] .admin-nav-meta { background:transparent }
+.admin-frame .admin-topbar .admin-search input::placeholder,
+.admin-frame .dashboard-shell :is(input,textarea)::placeholder { color:#576c7d; opacity:1 }
+.admin-frame .admin-topbar .admin-session-action { color:var(--ui-text) }
+.admin-frame .admin-topbar .admin-refresh:disabled { background:#e8efed; color:#385649; border-color:#aec3b9 }
+.admin-frame .dashboard-shell .page-header > div > p:not(.eyebrow) { color:var(--ui-muted) }
+.admin-frame :is(#members-shell,#security-shell,#batch-shell) :is(input[type=search],input[type=date],select) { border-color:var(--ui-border); color:var(--ui-ink) }
+.admin-frame :is(#members-shell,#security-shell,#batch-shell) :is(.security-toolbar,.history-toolbar) button[id$=refresh] {
+  color:#fff; background:var(--ui-accent); border-color:var(--ui-accent); font-weight:625; padding-inline:16px;
+}
+.admin-frame :is(#members-shell,#security-shell,#batch-shell) :is(.security-toolbar,.history-toolbar) button[id$=refresh]:enabled:hover { background:#344f4b }
+.admin-frame :is(#members-shell,#security-shell,#batch-shell) table th { background:var(--ui-soft); color:var(--ui-ink); font-weight:625; border-block-color:var(--ui-line) }
+.admin-frame :is(#members-shell,#security-shell,#batch-shell) table td { color:var(--ui-text) }
+.admin-frame :is(#members-shell,#security-shell,#batch-shell) table td strong { color:var(--ui-ink); font-weight:625 }
+.admin-frame :is(#members-shell,#security-shell,#batch-shell) :is(.report-pagination,.member-rank-pagination) button:enabled { border-color:var(--ui-border); color:var(--ui-ink); background:#fff }
+.admin-frame :is(#members-shell,#security-shell,#batch-shell) .report-pagination button[aria-current=page] { background:var(--ui-accent); color:#fff; opacity:1; border-color:var(--ui-accent) }
+.admin-frame .dashboard-shell .feature-group .feature-item-copy small { font-size:12px }
+.admin-frame .dashboard-shell .feature-group :is(.feature-item-copy small,.feature-group-head p,.feature-item-arrow) { color:var(--ui-muted) }
+.admin-frame .dashboard-shell .feature-group .feature-item-copy strong { font-weight:625; color:var(--ui-ink) }
+.admin-frame .dashboard-shell .feature-group .feature-group-head h2 { font-weight:665; font-size:17px }
+.admin-frame .dashboard-shell .workspace-card .workspace-empty { background:var(--work-surface); border:0; color:var(--ui-text); align-content:center; gap:8px; padding:20px }
+.admin-frame .dashboard-shell .workspace-card .workspace-empty strong { color:var(--ui-ink) }
+@media (min-width:1500px) and (min-height:900px) {
+  .admin-frame :is(#members-shell,#security-shell,#batch-shell) :is(td,th,input,select,.status),
+  .admin-frame #announcements-shell #announcement-list strong { font-size:14px }
+  .admin-frame #announcements-shell #announcement-list small { font-size:13px }
+  .admin-frame .features-shell .feature-group .feature-item-copy small { font-size:13px }
+  .admin-frame .features-shell .feature-group .feature-item-copy strong { font-size:15px }
+  .admin-frame .admin-topbar :is(.admin-breadcrumb,.admin-breadcrumb strong,.admin-refresh,.admin-search input) { font-size:14px }
+}
+
+/* Review lists use the same divider. Wide map editors retain their third column. */
+@media (min-width:1101px) {
+  .admin-frame main.dashboard-shell :is(.review-layout,.change-review-layout,.region-layout,.opening-hours-layout),
+  :root[data-admin-compact] .admin-frame main.dashboard-shell :is(.quality-workbench,.toilet-data-layout) {
+    grid-template-columns:var(--work-list-width) minmax(0,1fr); column-gap:var(--ui-gap);
+  }
+  :root:not([data-admin-compact]) .admin-frame main.dashboard-shell :is(.quality-workbench,.toilet-data-layout) {
+    grid-template-columns:var(--work-list-width) minmax(0,1fr) minmax(0,1.45fr); column-gap:var(--ui-gap);
+  }
+}
+
+/* Keep the content edge fixed across menu changes. Compact views use the breadcrumb as the title. */
+@media (min-width:761px) {
+  :root[data-admin-compact] .admin-frame :is(#members-shell,#security-shell,#batch-shell) { padding-block:8px 12px }
+}
+@media (max-width:760px) {
+  .admin-frame .admin-workspace main.dashboard-shell[data-admin-page] { padding-inline:12px; max-width:100%; width:100% }
+}
+.admin-frame .dashboard-shell :is(.quality-toolbar,.review-toolbar,.security-toolbar,.history-toolbar,.toilet-search-area) :is(input,select,.toilet-search-control,.report-date-range) {
+  color:var(--work-ink); background-color:#fff; border-color:var(--work-line)
+}
+.admin-frame .dashboard-shell :is(.quality-toolbar,.review-toolbar) > button:enabled:not([aria-pressed]) {
+  color:var(--work-accent); background:#fff; border-color:#93aaa6; font-weight:625
+}
+.admin-frame .dashboard-shell :is(.quality-toolbar,.review-toolbar) > button:enabled:hover { background:var(--work-selected) }
+.admin-frame .dashboard-shell :is(.admin-view-tabs,.analytics-tabs) button[aria-selected=true] {
+  background-color:var(--work-selected); color:#294f45; box-shadow:none; font-weight:675
+}
+.admin-frame .dashboard-shell .analytics-tabs button[aria-selected=true] { border-radius:7px 7px 0 0; border-bottom-color:var(--work-accent) }
+.admin-frame .dashboard-shell :is(.admin-view-tabs,.analytics-tabs,.members-tabs) button:not([aria-selected=true]):enabled:hover { background:var(--work-surface) }
+.admin-frame .dashboard-shell .table-wrap thead th { background:#e6eef2; color:var(--work-ink); font-weight:650 }
+.admin-frame :is(#members-shell,#security-shell) .account-status.active, .admin-frame #batch-shell .badge:not(.failed) {
+  background:var(--work-selected); color:#31594e; font-weight:625
+}
+.admin-frame :is(#members-shell,#security-shell) .account-status.suspended { background:#f8edda; color:#784b20 }
+.admin-frame :is(#members-shell,#security-shell) .role-badge.admin,
+.admin-frame #security-shell .audit-action { background:#e4edf5; color:#335572; font-weight:625 }
+.admin-frame #security-shell #user-list .danger-outline-button:enabled { border-color:#d6a6a2; color:#943f39; background:#fff7f6 }
+.admin-frame #batch-shell .badge.failed { background:#f9e7e5; color:#883d38; font-weight:650 }
+.admin-frame #batch-shell tr:has(.badge.failed) td:last-child { color:#883d38; font-weight:575 }
+.admin-frame .features-shell .feature-group-head { background:var(--work-surface); border-radius:7px; margin-bottom:8px }
+@media (min-width:761px) {
+  .admin-frame .features-shell .feature-group-head { padding:9px 11px; grid-template-columns:37px minmax(0,1fr) }
+}
+.admin-frame .features-shell .feature-group-head .feature-group-icon { color:var(--work-accent); background:#d7e7e2 }
+.admin-frame .features-shell .feature-group-count { display:inline; padding-left:5px; background:transparent; color:var(--ui-muted); font-weight:550; font-size:13px }
+.admin-frame main[data-admin-page=notifications] .workspace-badge { background:var(--work-surface); color:var(--ui-text); font-size:12px }
+.admin-frame main[data-admin-page=notifications] .workspace-empty .secondary-link { background:var(--work-accent); border:0; color:white; margin-top:8px }
+.admin-frame main[data-admin-page=notifications] .workspace-empty .secondary-link:hover { background:#284e47 }

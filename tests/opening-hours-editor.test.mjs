@@ -50,11 +50,16 @@ test('new approval sends structured hours and preserves raw evidence; rejection 
   vm.runInContext(source('report-facility-info.js'),ctx)
   ctx.ReportResolution={readProposalHours:()=>hours}
   vm.runInContext(source('reports.js').replace(/bootstrap\(\)\s*$/,''),ctx)
-  vm.runInContext('updateUrl=()=>{};loadReports=async()=>{}',ctx)
+  vm.runInContext('updateUrl=()=>{};loadReports=async()=>{};selectedReportId=24',ctx)
   await ctx.reviewReport({id:24,reportType:'NEW_FACILITY'},'approve')
   assert.equal(requests[0].confirmedFacilityInfo.openTimeDetail,raw)
   assert.equal(requests[0].confirmedFacilityInfo.openTime,'정시')
   assert.deepEqual(requests[0].confirmedFacilityInfo.openingHours,plain(hours))
+  // Approval closes the selection. A new review must reopen its own draft.
+  assert.equal(vm.runInContext('selectedReportId',ctx),null)
+  await ctx.reviewReport({id:24,reportType:'NEW_FACILITY'},'reject')
+  assert.equal(requests.length,1)
+  vm.runInContext('selectedReportId=24',ctx)
   ctx.ReportResolution.readProposalHours=()=>{throw new Error('invalid draft')}
   await ctx.reviewReport({id:24,reportType:'NEW_FACILITY'},'approve')
   assert.equal(requests.length,1)

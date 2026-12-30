@@ -33,10 +33,11 @@
 
   async function loadOperations() {
     try {
-      const { mountHostMonitor } = await import('/host-monitor.js?v=2')
-      mountHostMonitor(main)
+      const { mountHostMonitor } = await import('/host-monitor.js?v=3')
+      if (main.isConnected) mountHostMonitor(main)
     } catch {
       const notice = main.querySelector('[data-hm="status"]')
+      main.querySelector('[data-hm="skeleton"]')?.remove()
       if (notice) notice.textContent = '미니 PC 표시 기능을 불러오지 못했습니다. 새로고침하거나 운영 홈에서 서비스 상태를 확인해 주세요.'
     }
   }

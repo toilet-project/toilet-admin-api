@@ -1,7 +1,8 @@
 <!doctype html><html lang="ko" data-admin-auth="checking"><head>
+  <link rel="preload" href="/brand/pretendard-1.3.9/PretendardVariable.woff2" as="font" type="font/woff2" crossorigin />
   <link rel="stylesheet" href="/admin-auth.css?v=1" />
-  <script src="/admin-responsive.js?v=3"></script><meta charset="UTF-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>수집·서비스 상태 | 급똥 관리자</title><link rel="stylesheet" href="/dashboard.css?v=5"/><link rel="stylesheet" href="/admin-shell.css?v=6"/><link rel="stylesheet" href="/admin-session.css?v=1" /><link rel="stylesheet" href="/host-monitor.css?v=2" />  <link rel="icon" type="image/svg+xml" href="/brand/hangul-point-v1/favicon.svg" /><link rel="icon" type="image/png" sizes="32x32" href="/brand/hangul-point-v1/favicon-32.png" /><link rel="apple-touch-icon" sizes="180x180" href="/brand/hangul-point-v1/apple-touch-icon.png" /><link rel="stylesheet" href="/brand.css?v=3" />
-  <link rel="stylesheet" href="/admin-responsive.css?v=3" />
+  <script src="/admin-responsive.js?v=7"></script><meta charset="UTF-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>수집·서비스 상태 | 급똥 관리자</title><link rel="stylesheet" href="/dashboard.css?v=5"/><link rel="stylesheet" href="/admin-shell.css?v=9"/><link rel="stylesheet" href="/admin-session.css?v=1" /><link rel="stylesheet" href="/host-monitor.css?v=9" />  <link rel="icon" type="image/svg+xml" href="/brand/hangul-point-v1/favicon.svg" /><link rel="icon" type="image/png" sizes="32x32" href="/brand/hangul-point-v1/favicon-32.png" /><link rel="apple-touch-icon" sizes="180x180" href="/brand/hangul-point-v1/apple-touch-icon.png" /><link rel="stylesheet" href="/brand.css?v=3" />
+  <link rel="stylesheet" href="/admin-responsive.css?v=12" />
 </head><body class="admin-page">
 <noscript><p>관리자 페이지를 사용하려면 JavaScript를 켜 주세요.</p></noscript>
 <main id="loading-shell" class="page-loading" ><span class="loading-spinner"></span><p>로그인 상태 확인 중...</p></main>
@@ -9,9 +10,13 @@
 <main id="workspace-shell" class="dashboard-shell" data-admin-page="operations" data-admin-title="수집·서비스 상태" hidden>
   <header class="page-header"><div><p class="eyebrow">SERVICE OPERATIONS</p><h1>수집·서비스 상태</h1><p>미니 PC의 자원과 연결 상태를 확인하고, 일별 기록으로 서버 여유를 살펴봅니다.</p></div><nav class="hm-shortcuts" aria-label="관련 운영 화면"><a class="secondary-link" href="/">운영 홈</a><a class="secondary-link" href="/batch-syncs.html">배치 이력</a><a class="secondary-link" href="/cloudflare.html">Cloudflare</a></nav></header>
   <section id="host-monitor" class="host-monitor" aria-label="미니 PC 자원 관측">
-    <div class="hm-heading"><div><h2>미니 PC 사용량</h2><p data-hm="updated">CPU·메모리·저장 공간·네트워크를 함께 살펴봅니다.</p></div><button type="button" data-hm="refresh">새로고침</button></div>
+    <div class="hm-heading hm-headline"><div><h2>미니 PC 사용량</h2><p data-hm="updated">CPU·메모리·저장 공간·네트워크를 함께 살펴봅니다.</p></div><button type="button" data-hm="refresh">새로고침</button></div>
     <div class="hm-status" data-hm="status" data-level="UNKNOWN" role="status">수집 기록을 확인하고 있습니다.</div>
+    <div data-hm="skeleton" class="hm-cards" aria-hidden="true">
+      <span class="admin-skeleton"></span><span class="admin-skeleton"></span><span class="admin-skeleton"></span><span class="admin-skeleton"></span>
+    </div>
     <div data-hm="content" hidden>
+      <section class="hm-connection" aria-label="인터넷과 연결 상태"><dl class="hm-facts"><div><dt>랜선 연결</dt><dd data-hm="link">—</dd></div><div><dt>LAN 협상 속도</dt><dd data-hm="link-speed">—</dd></div><div><dt>외부 웹 연결</dt><dd data-hm="internet">—</dd></div><div><dt>공개 API 응답</dt><dd data-hm="api">—</dd></div></dl></section>
       <div class="hm-cards">
         <article class="hm-card"><h3>CPU 사용률</h3><strong class="hm-number" data-hm="cpu">—</strong><div class="hm-bar"><span data-hm="cpu-bar"></span></div><p data-hm="cpu-note">—</p><dl class="hm-card-summary"><div><dt>오늘 평균</dt><dd data-hm="cpu-avg">—</dd></div><div><dt>오늘 최대</dt><dd data-hm="cpu-max">—</dd></div></dl></article>
         <article class="hm-card"><h3>메모리 사용률</h3><strong class="hm-number" data-hm="memory">—</strong><div class="hm-bar"><span data-hm="memory-bar"></span></div><p data-hm="memory-note">—</p><dl class="hm-card-summary"><div><dt>오늘 평균</dt><dd data-hm="memory-avg">—</dd></div><div><dt>오늘 최대</dt><dd data-hm="memory-max">—</dd></div></dl></article>
@@ -20,16 +25,32 @@
       </div>
       <p class="hm-note" data-hm="today-note">오늘 평균·최대는 한국 시간 기준 수집 기록으로 계산합니다.</p>
       <article class="hm-panel hm-history">
-        <div class="hm-heading"><div><h3>일별 사용 추이</h3><p data-hm="period">한국 시간 기준</p></div><div class="hm-controls"><label for="host-range">조회 기간</label><select id="host-range" data-hm="range"><option value="7">최근 7일</option><option value="30">최근 30일</option><option value="90">최근 90일</option><option value="365">최근 1년</option></select></div></div>
-        <div class="hm-legend"><span>● CPU</span><span>● 메모리</span><span>점선: 80% 관찰 기준</span></div><div data-hm="chart"></div>
-        <div class="hm-table-scroll"><table><thead><tr><th>날짜 · 상세</th><th>CPU 평균</th><th>최대</th><th>P95</th><th>메모리 평균</th><th>최대</th><th>디스크 최대</th><th>80% 이상 분<br/>CPU / 메모리</th><th>수신량</th><th>송신량</th><th>연결 실패/점검</th><th>수집률</th></tr></thead><tbody data-hm="days"></tbody></table></div>
+        <div class="hm-heading"><div><h3>사용 기록</h3><p data-hm="period">한국 시간 기준</p></div><div class="hm-controls">
+          <div role="group" aria-label="사용 기록 보기" class="hm-mode">
+            <button type="button" aria-pressed="true" aria-controls="hm-trend" data-hm="trend-mode">추이</button>
+            <button type="button" aria-pressed="false" aria-controls="hm-summary" data-hm="table-mode">일별 수치</button>
+          </div>
+          <label for="host-range">조회 기간</label><select id="host-range" data-hm="range"><option value="7">최근 7일</option><option value="30">최근 30일</option><option value="90">최근 90일</option><option value="365">최근 1년</option></select></div></div>
+        <div id="hm-trend" data-hm="trend">
+          <div class="hm-legend"><span>● CPU</span><span>● 메모리</span><span>점선: 80% 관찰 기준</span></div><div data-hm="chart"></div>
+        </div>
+        <div id="hm-summary" data-hm="summary" hidden>
+          <nav class="hm-pager" aria-label="일별 기록 구간">
+            <span data-hm="page-label" aria-live="polite"></span>
+            <button type="button" data-hm="prev">이전</button><button type="button" data-hm="next">다음</button>
+          </nav>
+          <div class="hm-table-scroll" role="region" aria-label="일별 측정값" tabindex="0"><table><thead><tr><th>날짜 · 상세</th><th>CPU 평균</th><th>최대</th><th>P95</th><th>메모리 평균</th><th>최대</th><th>디스크 최대</th><th>80% 이상 분<br/>CPU / 메모리</th><th>수신량</th><th>송신량</th><th>연결 실패/점검</th><th>수집률</th></tr></thead><tbody data-hm="days"></tbody></table></div>
         <p class="hm-note">P95는 관측 시간의 95%가 이 값 이하였다는 뜻입니다. 1분 구간 평균이므로 짧은 순간 부하는 놓칠 수 있습니다. 수집이 끊긴 시간은 0%로 계산하지 않습니다. 분 기록 30일·일별 요약 1년 보관.</p>
-        <div data-hm="detail" class="hm-detail" hidden><h3 data-hm="detail-title"></h3><div data-hm="detail-chart"></div><p class="hm-note" data-hm="detail-note"></p></div>
+        </div>
+        <dialog data-hm="detail" class="hm-detail" aria-labelledby="hm-detail-title">
+          <div class="hm-heading"><h3 data-hm="detail-title" id="hm-detail-title"></h3><button type="button" data-hm="close">닫기</button></div>
+          <div data-hm="detail-chart"></div><p class="hm-note" data-hm="detail-note" role="status"></p>
+        </dialog>
       </article>
-      <div class="hm-panels">
-        <article class="hm-panel"><h3>인터넷과 연결 상태</h3><dl class="hm-facts"><div><dt>랜선 연결</dt><dd data-hm="link">—</dd></div><div><dt>LAN 협상 속도</dt><dd data-hm="link-speed">—</dd></div><div><dt>외부 웹 연결</dt><dd data-hm="internet">—</dd></div><div><dt>공개 API 응답</dt><dd data-hm="api">—</dd></div></dl><p class="hm-note" data-hm="capacity">—</p><p class="hm-note">LAN 속도는 인터넷 요금제 속도와 다릅니다. 송수신량에는 내부망 전송도 포함됩니다. HTTPS 점검은 회선 전체의 속도 측정이 아닙니다.</p></article>
-        <article class="hm-panel"><h3>어느 때 증설을 검토하나요?</h3><ul class="hm-guide"><li>CPU·메모리 80% 이상이 15분 지속되면 부하 원인을 확인합니다.</li><li>여러 날 높은 사용률과 응답 지연이 겹치면 CPU·RAM 증설이나 역할 분리를 검토합니다.</li><li>디스크 80%는 공간 정리, 90%는 즉시 점검이 필요합니다.</li></ul><p class="hm-note" data-hm="swap">—</p></article>
-      </div>
+      <details class="hm-guide-panel">
+        <summary>회선 정보 및 증설 판단 기준</summary>
+        <div class="hm-panels"><article><p class="hm-note" data-hm="capacity">—</p><p class="hm-note">LAN 속도는 인터넷 요금제 속도와 다릅니다. 송수신량에는 내부망 전송도 포함됩니다. HTTPS 점검은 회선 전체의 속도 측정이 아닙니다.</p></article><article><ul class="hm-guide"><li>CPU·메모리 80% 이상이 15분 지속되면 부하 원인을 확인합니다.</li><li>여러 날 높은 사용률과 응답 지연이 겹치면 CPU·RAM 증설이나 역할 분리를 검토합니다.</li><li>디스크 80%는 공간 정리, 90%는 즉시 점검이 필요합니다.</li></ul><p class="hm-note" data-hm="swap">—</p></article></div>
+      </details>
     </div>
   </section>
-</main><script src="/admin-auth.js?v=1"></script><script src="/admin-shell.js?v=16"></script><script src="/admin-session.js?v=3"></script><script src="/workspace-pages.js?v=6"></script></body></html>
+</main><script src="/admin-auth.js?v=1"></script><script src="/admin-shell.js?v=18"></script><script src="/admin-session.js?v=3"></script><script src="/workspace-pages.js?v=8" data-admin-route></script></body></html>

@@ -260,11 +260,12 @@ async function verify(browser, mode) {
         if (failRead) { failRead = false; return reply({}, 500) }
         if (url.pathname === base + '/' + detail.id) return reply(detail)
         assert.equal(url.pathname, base)
-        assert.equal(url.searchParams.get('size'), '10')
+        const size = Number(url.searchParams.get('size'))
+        assert.equal(size, Math.floor((850 - 305) / 80))
         const number = Number(url.searchParams.get('page'))
         const { content, image, ...item } = detail
         const items = mode === 'mobile' && !writes.length ? [] : [number ? { ...item, title: '지난 공지' } : item]
-        return reply({ items, page: number, size: 10, totalPages: items.length ? 2 : 0, totalElements: items.length ? 11 : 0 })
+        return reply({ items, page: number, size, totalPages: items.length ? 2 : 0, totalElements: items.length ? size + 1 : 0 })
       }
       const body = req.postDataJSON()
       writes.push([req.method(), url.pathname, body])

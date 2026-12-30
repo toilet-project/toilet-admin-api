@@ -51,6 +51,7 @@ globalThis.AdminLoading = (() => {
       <symbol id="admin-icon-inbox" viewBox="0 0 24 24"><path d="M4 4h16l2 12v4H2v-4L4 4Z"/><path d="M2 16h5l2 2h6l2-2h5"/></symbol>
       <symbol id="admin-icon-map" viewBox="0 0 24 24"><path d="m3 6 6-3 6 3 6-3v15l-6 3-6-3-6 3V6Z"/><path d="M9 3v15M15 6v15"/><circle cx="15" cy="10" r="2"/></symbol>
       <symbol id="admin-icon-scan" viewBox="0 0 24 24"><path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2M7 12h10"/></symbol>
+      <symbol id="admin-icon-language" viewBox="0 0 24 24"><path d="M2 5h12M8 2v3m3 0c-1 5-4 8-8 11m2-8c1 2 3 5 6 6m1 8 5-13 5 13m-8.5-4h7"/></symbol>
       <symbol id="admin-icon-compare" viewBox="0 0 24 24"><path d="M4 7h13M14 4l3 3-3 3M20 17H7M10 14l-3 3 3 3"/></symbol>
       <symbol id="admin-icon-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
       <symbol id="admin-icon-activity" viewBox="0 0 24 24"><path d="M3 12h4l2-7 4 14 2-7h6"/></symbol>
@@ -69,7 +70,7 @@ globalThis.AdminLoading = (() => {
       <a class="admin-brand" href="/" aria-label="급똥 관리자 운영 홈"><strong>급똥</strong><small>WORKSPACE</small></a>
       <nav class="admin-nav" aria-label="업무별 탐색">
         <div class="admin-nav-group">${nav('home','/','운영 홈','dashboard')}</div>
-        <div class="admin-nav-group"><p>데이터 관리</p>${nav('reports','/reports.html','제보 검토','inbox')}${nav('toilets','/toilets.html','화장실 데이터','map')}${nav('public-data-changes','/public-data-changes.html','공공데이터 변경 검토','compare')}${nav('opening-hours','/opening-hours.html','개방시간 검토','clock')}${nav('quality','/data-quality.html','중복 좌표 품질 관리','scan')}${nav('regions','/regions.html','행정구역 검토','map')}</div>
+        <div class="admin-nav-group"><p>데이터 관리</p>${nav('reports','/reports.html','제보 검토','inbox')}${nav('toilets','/toilets.html','화장실 데이터','map')}${nav('public-data-changes','/public-data-changes.html','공공데이터 변경 검토','compare')}${nav('translation-review','/translation-review.html','시설 번역 검토','language')}${nav('opening-hours','/opening-hours.html','개방시간 검토','clock')}${nav('quality','/data-quality.html','중복 좌표 품질 관리','scan')}${nav('regions','/regions.html','행정구역 검토','map')}</div>
         <div class="admin-nav-group"><p>서비스 운영</p>${nav('operations','/operations.html','수집·서비스 상태','activity')}${nav('analytics','/service-analytics.html','서비스 이용 분석','chart')}${nav('announcements','/announcements.html','공지사항','megaphone')}${nav('members','/members.html','회원 관리','users')}${nav('permissions','/permissions.html','권한 관리','shield')}${nav('history','/batch-syncs.html','배치 실행 이력','history')}</div>
         <div class="admin-nav-group"><p>워크스페이스</p>${nav('features','/features.html','전체 기능','grid')}${nav('cloudflare','/cloudflare.html','Cloudflare','cloud')}${nav('api-usage','/api-usage.html','API 사용량','chart')}${nav('notifications','/notifications.html','알림 센터','bell','준비 중')}</div>
       </nav>
@@ -133,6 +134,7 @@ globalThis.AdminLoading = (() => {
   document.addEventListener('click', () => queueMicrotask(rememberLocation))
   document.addEventListener('change', () => queueMicrotask(rememberLocation))
   routeNames.add('/duplicate-names')
+  routeNames.add('/translation-review')
   routeNames.add('/api-usage')
   routeNames.add('/announcements')
 
@@ -164,6 +166,7 @@ globalThis.AdminLoading = (() => {
       ['admin-icon-megaphone', 'icon-megaphone'],
       ['admin-icon-history', 'icon-history'], ['admin-icon-grid', 'icon-layout-grid'],
       ['admin-icon-bell', 'icon-bell'], ['admin-icon-cloud', 'icon-cloud'], ['admin-icon-chart', 'icon-chart'],
+      ['admin-icon-language', 'icon-language'],
       ['admin-icon-search', 'icon-search'], ['admin-icon-refresh', 'icon-refresh']
     ]
     for (const [adminId, homeId] of aliases) {

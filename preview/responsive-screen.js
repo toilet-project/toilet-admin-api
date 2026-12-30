@@ -1,7 +1,7 @@
 (() => {
   const base='/preview', preferenceKey='admin.preview.screen'
   const sizes={13:[1280,800],15:[1440,900],desktop:[1920,1080]}
-  const pages=new Set(['','index.html','toilets.html','reports.html','public-data-changes.html','opening-hours.html','data-quality.html','duplicate-names.html','regions.html','operations.html','service-analytics.html','announcements.html','members.html','permissions.html','batch-syncs.html','features.html','cloudflare.html','api-usage.html','notifications.html'])
+  const pages=new Set(['','index.html','toilets.html','reports.html','public-data-changes.html','translation-review.html','opening-hours.html','data-quality.html','duplicate-names.html','regions.html','operations.html','service-analytics.html','announcements.html','members.html','permissions.html','batch-syncs.html','features.html','cloudflare.html','api-usage.html','notifications.html'])
   const frame=document.querySelector('#admin-preview'), query=new URLSearchParams(location.search)
   let saved
   try { saved=localStorage.getItem(preferenceKey) } catch {}

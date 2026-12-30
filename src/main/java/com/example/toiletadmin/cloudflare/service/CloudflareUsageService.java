@@ -37,8 +37,10 @@ public class CloudflareUsageService {
     private final Clock clock;
     private static final Set<Dataset> HOME = Set.of(Dataset.R2, Dataset.WORKERS, Dataset.D1);
     private static final Set<String> HOME_METRICS = Set.of("r2-a", "r2-b", "workers-cpu", "d1-write");
+    private static final Duration MAX_PREVIEW_AGE = Duration.ofMinutes(15);
     private final java.util.concurrent.locks.ReentrantLock refreshLock = new java.util.concurrent.locks.ReentrantLock();
     private volatile CacheEntry cache;
+    private Thread homeRefresh;
 
     @Autowired
     public CloudflareUsageService(CloudflareAnalyticsClient client,
@@ -67,6 +69,51 @@ public class CloudflareUsageService {
         return load(true).home();
     }
 
+    // Read-only preview. A following synchronous request joins the same load through refreshLock.
+    public HomeUpdate getHomeUpdate() {
+        var current = cache;
+        Instant now = clock.instant();
+        boolean hit = current != null && current.covers(true, now);
+        UsageTimings.cache("cloudflare", "home-background", hit);
+        if (hit) return new HomeUpdate(current.home(), false, false);
+
+        UsagePeriod period = period(now);
+        boolean configured = enabled && client.isConfigured();
+        boolean ready = configured && cutoff(now).isAfter(period.start());
+        if (ready) {
+            refreshHome();
+            if (current != null && current.period().equals(period) && current.home().available()) {
+                HomeUsage old = current.home();
+                if (!old.checkedAt().isAfter(now) && old.checkedAt().plus(MAX_PREVIEW_AGE).isAfter(now)) {
+                    return new HomeUpdate(new HomeUsage(true, old.planLabel(), old.checkedAt(), old.lastSuccessfulAt(),
+                            old.usagePeriodStart(), old.usagePeriodEnd(), "직전 조회값입니다. 최신 이용량을 확인 중입니다.",
+                            old.metrics()), true, true);
+                }
+            }
+        }
+        String message = !configured ? "Cloudflare 이용량 연결이 필요합니다."
+                : ready ? "이용량을 확인 중입니다." : "새 청구 주기의 첫 집계를 기다리고 있습니다.";
+        return new HomeUpdate(new HomeUsage(false, planLabel, null, null, period.start(),
+                period.end().minus(Duration.ofDays(1)), message, List.of()), ready, false);
+    }
+
+    // Only scheduling is synchronized. No queue of waiting tasks and no periodic provider traffic.
+    private synchronized void refreshHome() {
+        if (homeRefresh == null || !homeRefresh.isAlive()) {
+            homeRefresh = Thread.startVirtualThread(() -> {
+                try {
+                    getHomeUsage();
+                } catch (RuntimeException error) {
+                    log.warn("Cloudflare home update failed: {}", error.getClass().getSimpleName());
+                }
+            });
+        }
+    }
+
+    private static Instant cutoff(Instant checked) {
+        return checked.minusSeconds(900).truncatedTo(ChronoUnit.MINUTES);
+    }
+
     public CloudflareUsageResponse getUsage() {
         return load(false).detail();
     }
@@ -90,7 +137,7 @@ public class CloudflareUsageService {
             if (current != null && !current.period().equals(period)) current = null;
             boolean expand = current != null && current.covers(true, now);
             Instant checked = expand ? current.home().checkedAt() : now;
-            Instant cutoff = checked.minusSeconds(900).truncatedTo(ChronoUnit.MINUTES);
+            Instant cutoff = cutoff(checked);
             var needed = EnumSet.allOf(Dataset.class);
             if (homeOnly) needed.retainAll(HOME);
             if (expand) needed.removeAll(HOME);

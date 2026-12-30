@@ -197,7 +197,7 @@ class AnalyticsExploreRepositoryTest {
         assertThat(channels).extracting(Row::key).containsExactlyInAnyOrder("Direct","Organic Search","Campaign","unattributed:KAKAOTALK","unattributed:LINE","unattributed:IOS_WEBVIEW");
         assertThat(sources.stream().mapToLong(r->r.metrics().sessions()).sum()).isEqualTo(9);
         assertThat(channels.stream().mapToLong(r->r.metrics().sessions()).sum()).isEqualTo(9);
-        assertThat(repository.quality(q)[1]).isEqualTo(8); // App context never turns into a confirmed referrer.
+        assertThat(repository.dailySummary(q).unattributed()).isEqualTo(8); // App context never turns into a confirmed referrer.
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM service_analytics_event WHERE source_key='none'",Long.class)).isEqualTo(8);
         assertThat(repository.daily(query("today",Map.of("source","none")).withClientContext(true)).getFirst().metrics().sessions()).isEqualTo(5);
         assertThat(repository.daily(query("today",Map.of("source","unattributed:FAKE_APP")).withClientContext(true))).isEmpty();
@@ -227,6 +227,31 @@ class AnalyticsExploreRepositoryTest {
         assertThat(repository.trafficCoverage(q)).containsExactly(1,4,0);
         assertThat(repository.daily(query("today",Map.of("source","unattributed:KAKAOTALK' OR 1=1 --")).withClientContext(true))).isEmpty();
     }
+    @Test void firstObservedAndFirstUnattributedStartsCanDifferWithinOneSession() {
+        event("2026-09-24T01:00:00Z","session_start",1,1,"naver","/known","",null,0);
+        event("2026-09-24T01:01:00Z","session_start",1,1,"none","/unknown","",null,0);
+        event("2026-09-24T01:02:00Z","session_start",1,1,"none","/later","",null,0);
+        var clues = repository.entryClues(query("today", Map.of()));
+        assertThat(clues.rows()).singleElement().satisfies(row -> assertThat(row.landing()).isEqualTo("/unknown"));
+        assertThat(clues.review().rows()).singleElement().satisfies(row -> {
+            assertThat(row.landing()).isEqualTo("/known");
+            assertThat(row.source()).isEqualTo("naver");
+        });
+    }
+
+    @Test void qualityCountsDistinctSessionsPerDayEvenWhenASessionSpansMidnight() {
+        event("2026-09-23T14:59:00Z","session_start",1,1,"none","/other","",null,0);
+        event("2026-09-23T15:00:00Z","session_start",1,1,"none","/other","",null,0);
+        event("2026-09-23T15:01:00Z","session_start",1,1,"none","/other","",null,0);
+        event("2026-09-23T15:02:00Z","page_view",1,1,"none","/other","",null,0);
+        jdbc.update("UPDATE service_analytics_event SET channel_key='Internal'");
+        var query = query("7d", Map.of());
+        assertThat(repository.dailySummary(query)).isEqualTo(
+                new AnalyticsExploreRepository.DailySummary(repository.daily(query), 1, 2, 2, 1));
+        assertThat(repository.dailySummary(query("7d", Map.of("source", "naver")))).isEqualTo(
+                new AnalyticsExploreRepository.DailySummary(List.of(), 0, 0, 0, 0));
+    }
+
     @Test void sessionStartsAndVisitorDaysAreNotEventCounts(){
         event("2026-09-23T01:00:00Z","session_start",1,1,"naver","/","",null,0);
         event("2026-09-24T01:00:00Z","session_start",1,2,"naver","/","",null,0);
@@ -281,7 +306,9 @@ class AnalyticsExploreRepositoryTest {
         event("2026-09-24T01:00:00Z","session_start",1,1,"none","/other","",null,0);
         event("2026-09-24T01:01:00Z","session_start",1,1,"none","/other","",null,0);
         event("2026-09-24T01:02:00Z","page_view",1,1,"none","/other","",null,0);
-        assertThat(repository.quality(query("today",Map.of()))).containsExactly(1,1,0,1);
+        var q = query("today",Map.of());
+        assertThat(repository.dailySummary(q))
+                .isEqualTo(new AnalyticsExploreRepository.DailySummary(repository.daily(q),1,1,0,1));
     }
     @Test void botExclusionAppliesToMetricsDimensionsFlowsPageSessionsAndRealtime(){
         assertThat(repository.botClassificationAvailable()).isFalse();
@@ -303,7 +330,7 @@ class AnalyticsExploreRepositoryTest {
         assertThat(repository.flows(q.includingBots()).get(1).steps()).extracting(Step::sessions).containsExactly(3L,3L);
         assertThat(repository.trafficCoverage(q)).containsExactly(4,4,4);
         assertThat(repository.hourly(q).getFirst().metrics().visitors()).isEqualTo(2);
-        assertThat(repository.quality(q)[1]).isEqualTo(2);
+        assertThat(repository.dailySummary(q).unattributed()).isEqualTo(2);
         var summaries=new ServiceAnalyticsRepository(jdbc);
         assertThat(summaries.realtime(Instant.parse("2026-09-24T00:00:00Z")).views()).isEqualTo(2);
         assertThat(summaries.realtime(Instant.parse("2026-09-24T00:00:00Z"),false).views()).isEqualTo(3);

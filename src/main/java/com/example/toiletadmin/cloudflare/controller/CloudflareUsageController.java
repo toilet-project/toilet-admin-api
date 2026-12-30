@@ -16,6 +16,11 @@ public class CloudflareUsageController {
 
     private final CloudflareUsageService cloudflareUsageService;
 
+    @GetMapping(value = "/usage", params = {"view=home", "background=true"})
+    public ResponseEntity<CloudflareUsageResponse.HomeUpdate> homeUpdate() {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(cloudflareUsageService.getHomeUpdate());
+    }
+
     @GetMapping(value = "/usage", params = "view=home")
     public ResponseEntity<CloudflareUsageResponse.HomeUsage> homeUsage() {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(cloudflareUsageService.getHomeUsage());

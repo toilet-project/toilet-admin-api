@@ -26,6 +26,26 @@ class CloudflareUsageControllerTest {
     private CloudflareUsageService cloudflareUsageService;
 
     @Test
+    void onlyOptInHomeRequestsReceiveTheFlatBackgroundUpdate() throws Exception {
+        Instant now = Instant.parse("2026-09-14T00:00:00Z");
+        var home = new CloudflareUsageResponse.HomeUsage(true, "Workers Paid", now, now, now, now,
+                "갱신 중", java.util.List.of(new CloudflareUsageResponse.HomeMetric("r2-a","R2 Class A", 11d, 100d, "OK")));
+        given(cloudflareUsageService.getHomeUpdate()).willReturn(new CloudflareUsageResponse.HomeUpdate(home, true, true));
+
+        mockMvc.perform(get("/api/admin/v1/cloudflare/usage").param("view","home").param("background","true"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control","no-store"))
+                .andExpect(jsonPath("$.refreshing").value(true))
+                .andExpect(jsonPath("$.stale").value(true))
+                .andExpect(jsonPath("$.checkedAt").value(now.toString()))
+                .andExpect(jsonPath("$.metrics[0].used").value(11))
+                .andExpect(jsonPath("$.usage").doesNotExist())
+                .andExpect(jsonPath("$.costSummary").doesNotExist());
+        org.mockito.Mockito.verify(cloudflareUsageService, org.mockito.Mockito.never()).getHomeUsage();
+        org.mockito.Mockito.verify(cloudflareUsageService, org.mockito.Mockito.never()).getUsage();
+    }
+
+    @Test
     void homeViewDoesNotLoadOrReturnTheAccountBill() throws Exception {
         Instant now = Instant.parse("2026-09-14T00:00:00Z");
         given(cloudflareUsageService.getHomeUsage()).willReturn(new CloudflareUsageResponse.HomeUsage(
@@ -35,6 +55,8 @@ class CloudflareUsageControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(header().string("Cache-Control","no-store"))
                 .andExpect(jsonPath("$.metrics[0].used").value(11))
+                .andExpect(jsonPath("$.refreshing").doesNotExist())
+                .andExpect(jsonPath("$.stale").doesNotExist())
                 .andExpect(jsonPath("$.costSummary").doesNotExist())
                 .andExpect(jsonPath("$.resources").doesNotExist());
         org.mockito.Mockito.verify(cloudflareUsageService, org.mockito.Mockito.never()).getUsage();

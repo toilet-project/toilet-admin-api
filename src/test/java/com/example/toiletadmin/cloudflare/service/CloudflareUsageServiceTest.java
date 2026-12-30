@@ -43,6 +43,102 @@ class CloudflareUsageServiceTest {
         return response.metrics().stream().filter(m -> m.id().equals(id)).findFirst().orElseThrow();
     }
 
+    @Test void coldBackgroundReturnsImmediatelyAndAllCallersShareOneHomeLoad() throws Exception {
+        var client = client();
+        var svc = service(client, Clock.fixed(now, ZoneOffset.UTC));
+        var started = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        when(client.queryDataset(eq(Dataset.R2),any(),any())).thenAnswer(i -> {
+            started.countDown();
+            if (!release.await(8, TimeUnit.SECONDS)) throw new AssertionError("home timeout");
+            return json.readTree("[]");
+        });
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            try {
+                var cold = executor.submit(svc::getHomeUpdate).get(3,TimeUnit.SECONDS);
+                assertThat(cold.refreshing()).isTrue();
+                assertThat(cold.stale()).isFalse();
+                assertThat(cold.usage().available()).isFalse();
+                assertThat(cold.usage().checkedAt()).isNull();
+                assertThat(cold.usage().metrics()).isEmpty();
+                assertThat(started.await(3,TimeUnit.SECONDS)).isTrue();
+                var home = executor.submit(svc::getHomeUsage);
+                var detail = executor.submit(svc::getUsage);
+                for (int i = 0; i < 5; i++) {
+                    assertThat(executor.submit(svc::getHomeUpdate).get(3,TimeUnit.SECONDS)).isEqualTo(cold);
+                }
+                assertThat(home.isDone()).isFalse();
+                release.countDown();
+                var loaded = home.get(3,TimeUnit.SECONDS);
+                assertThat(loaded.available()).isTrue();
+                assertThat(detail.get(3,TimeUnit.SECONDS).checkedAt()).isEqualTo(loaded.checkedAt());
+                assertThat(svc.getHomeUpdate()).isEqualTo(new CloudflareUsageResponse.HomeUpdate(loaded,false,false));
+                for (var dataset : Dataset.values()) verify(client).queryDataset(eq(dataset),any(),any());
+            } finally { release.countDown(); }
+        }
+    }
+
+    @Test void expiredHomeShowsOnlyRecentValuesAndFailureIsNotPresentedAsFresh() throws Exception {
+        var clock = mock(Clock.class);
+        var time = new AtomicReference<>(now);
+        when(clock.instant()).thenAnswer(i -> time.get());
+        var client = client();
+        var svc = service(client, clock);
+        var first = svc.getHomeUsage();
+        var release = new CountDownLatch(1);
+        when(client.queryDataset(any(),any(),any())).thenAnswer(i -> {
+            if (!release.await(8, TimeUnit.SECONDS)) throw new AssertionError("home timeout");
+            throw new IllegalStateException("offline");
+        });
+        try {
+            time.set(now.plusSeconds(30));
+            var pending = svc.getHomeUpdate();
+            assertThat(pending.refreshing()).isTrue();
+            assertThat(pending.stale()).isTrue();
+            assertThat(pending.usage().checkedAt()).isEqualTo(now);
+            assertThat(pending.usage().metrics()).isEqualTo(first.metrics());
+        } finally { release.countDown(); }
+        var failed = svc.getHomeUsage();
+        assertThat(failed.available()).isFalse();
+        assertThat(failed.lastSuccessfulAt()).isEqualTo(now);
+        assertThat(failed.metrics()).allMatch(m -> m.used() == null);
+        assertThat(svc.getHomeUpdate()).isEqualTo(new CloudflareUsageResponse.HomeUpdate(failed,false,false));
+        verify(client,times(6)).queryDataset(any(),any(),any());
+    }
+
+    @Test void noPreviewAfterFifteenMinutesOrAcrossABillingBoundary() throws Exception {
+        var clock = mock(Clock.class);
+        var before = Instant.parse("2026-09-28T23:59:50Z");
+        var time = new AtomicReference<>(before.minusSeconds(900));
+        when(clock.instant()).thenAnswer(i -> time.get());
+        var client = client();
+        var svc = service(client, clock);
+        svc.getHomeUsage();
+        time.set(before);
+        var tooOld = svc.getHomeUpdate();
+        assertThat(tooOld.refreshing()).isTrue();
+        assertThat(tooOld.stale()).isFalse();
+        assertThat(tooOld.usage().metrics()).isEmpty();
+        assertThat(svc.getHomeUsage().checkedAt()).isEqualTo(before);
+        time.set(before.plusSeconds(11));
+        var next = svc.getHomeUpdate();
+        assertThat(next.usage().usagePeriodStart()).isEqualTo(Instant.parse("2026-09-29T00:00:00Z"));
+        assertThat(next.usage().metrics()).isEmpty();
+        assertThat(next.usage().lastSuccessfulAt()).isNull();
+        assertThat(next.stale()).isFalse();
+        assertThat(next.refreshing()).isFalse();
+        verify(client,times(6)).queryDataset(any(),any(),any());
+    }
+
+    @Test void unconfiguredHomeDoesNotStartARefresh() throws Exception {
+        var client = client();
+        when(client.isConfigured()).thenReturn(false);
+        var update = service(client, Clock.fixed(now, ZoneOffset.UTC)).getHomeUpdate();
+        assertThat(update.refreshing()).isFalse();
+        assertThat(update.usage().available()).isFalse();
+        verify(client,never()).queryDataset(any(),any(),any());
+    }
+
     @Test void homeLoadsOnlyThreeDatasetsAndDetailSharesTheOriginalWindowAndExpiry() throws Exception {
         Clock clock = mock(Clock.class);
         var time = new AtomicReference<>(now.plusSeconds(50));

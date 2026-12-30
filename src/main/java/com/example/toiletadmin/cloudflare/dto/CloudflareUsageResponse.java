@@ -1,5 +1,6 @@
 package com.example.toiletadmin.cloudflare.dto;
 
+import com.fasterxml.jackson.annotation.JsonUnwrapped;
 import java.time.Instant;
 import java.util.List;
 
@@ -32,6 +33,7 @@ public record CloudflareUsageResponse(
     // Home needs only four quota readings, not a partial estimate of the account's charges.
     public record HomeUsage(boolean available, String planLabel, Instant checkedAt, Instant lastSuccessfulAt,
             Instant usagePeriodStart, Instant usagePeriodEnd, String message, List<HomeMetric> metrics) { }
+    public record HomeUpdate(@JsonUnwrapped HomeUsage usage, boolean refreshing, boolean stale) { }
     public record HomeMetric(String id, String label, Double used, double included, String status) { }
     public record CostMetric(String id, String label, String service, Double used, double included,
             String unit, String status, String periodKind, Double estimatedOverageUsd,

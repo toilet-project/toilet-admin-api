@@ -45,7 +45,20 @@ public class AnalyticsExploreService {
                     && (!scope.flows()||flowsLoaded) && (!scope.clues()||cluesLoaded);
         }
     }
-    private final Map<String,Cached> cache=new LinkedHashMap<>();
+    // The TTL controls freshness across minute boundaries. KST midnight changes both
+    // comparison cutoffs and retention even if a custom date range stays identical.
+    private record CacheKey(LocalDate from, LocalDate to, LocalDate today, Map<String,String> filters, boolean excludeBots) {}
+    private static final class Slot { volatile Cached value; }
+    private final Map<CacheKey,Slot> cache = new LinkedHashMap<>(32, .75f, true);
+
+    private Slot slotFor(AnalyticsExploreQuery q, LocalDate today) {
+        var key = new CacheKey(q.from(), q.to(), today, q.filters(), q.excludeBots());
+        synchronized (cache) {
+            Slot slot = cache.computeIfAbsent(key, unused -> new Slot());
+            if (cache.size() > 32) cache.remove(cache.keySet().iterator().next());
+            return slot;
+        }
+    }
     @Autowired
     public AnalyticsExploreService(AnalyticsExploreRepository repository,ServiceAnalyticsRepository summaries) {
         this(repository,summaries,Clock.systemUTC());
@@ -53,36 +66,43 @@ public class AnalyticsExploreService {
     AnalyticsExploreService(AnalyticsExploreRepository repository,ServiceAnalyticsRepository summaries,Clock clock) {
         this.repository=repository; this.summaries=summaries; this.clock=clock;
     }
-    // Admin-only, small bounded cache. Refreshing a tab must not fan out raw scans.
-    public synchronized AnalyticsExploreResponse explore(String range,String from,String to,Map<String,String> filters) {
+    public AnalyticsExploreResponse explore(String range,String from,String to,Map<String,String> filters) {
         return explore(range,from,to,filters,true);
     }
-    public synchronized AnalyticsExploreResponse explore(String range,String from,String to,Map<String,String> filters,boolean excludeBots) {
+    public AnalyticsExploreResponse explore(String range,String from,String to,Map<String,String> filters,boolean excludeBots) {
         return explore(range,from,to,filters,excludeBots,"all");
     }
-    public synchronized AnalyticsExploreResponse explore(String range,String from,String to,Map<String,String> filters,boolean excludeBots,String view) {
-        Scope scope=Scope.resolve(view);
-        var q=AnalyticsExploreQuery.resolve(range,from,to,filters,clock,excludeBots);
-        String key=q.from()+"|"+q.to()+"|"+q.until().getEpochSecond()/60+"|"+new TreeMap<>(q.filters())+"|"+excludeBots;
-        Cached stored=cache.get(key);
-        if(stored!=null && stored.expires().isAfter(clock.instant())) {
-            if(stored.covers(scope)) return stored.response();
+    public AnalyticsExploreResponse explore(String range,String from,String to,Map<String,String> filters,boolean excludeBots,String view) {
+        Scope scope = Scope.resolve(view);
+        Clock requestClock = Clock.fixed(clock.instant(), AnalyticsExploreQuery.SEOUL);
+        LocalDate today = LocalDate.now(requestClock);
+        var q = AnalyticsExploreQuery.resolve(range,from,to,filters,requestClock,excludeBots);
+        Slot slot = slotFor(q, today);
+        Cached ready = slot.value;
+        if (ready != null && ready.expires().isAfter(clock.instant()) && ready.covers(scope)) return ready.response();
+        // A tab expansion and a concurrent load for the same range share a single frozen snapshot.
+        // Unrelated filters and already-cached tabs need not wait for the SQL below.
+        synchronized (slot) {
+            Cached stored = slot.value;
+            if (stored != null && stored.expires().isAfter(clock.instant())) {
+                if (stored.covers(scope)) return stored.response();
+                try {
+                    AnalyticsExploreResponse response = expand(stored,scope);
+                    slot.value = new Cached(stored.expires(),stored.query(),response,
+                            stored.flowsLoaded() || scope.flows(),stored.cluesLoaded() || scope.clues());
+                    return response;
+                } catch (RuntimeException error) { throw unavailable(); }
+            }
             try {
-                AnalyticsExploreResponse response=expand(stored,scope);
-                cache.put(key,new Cached(stored.expires(),stored.query(),response,stored.flowsLoaded()||scope.flows(),stored.cluesLoaded()||scope.clues()));
+                if (!summaries.schemaReady()) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"분석 저장소를 준비하고 있습니다.");
+                q = q.withBotClassification(repository.botClassificationAvailable())
+                        .withClientContext(repository.clientContextAvailable()).withEntryEvidence(repository.entryEvidenceAvailable());
+                AnalyticsExploreResponse response = build(q,scope,today);
+                slot.value = new Cached(clock.instant().plusSeconds(60),q,response,scope.flows(),scope.clues());
                 return response;
-            } catch(RuntimeException error) { throw unavailable(); }
+            } catch (ResponseStatusException error) { throw error; }
+            catch (RuntimeException error) { throw unavailable(); }
         }
-        if(!summaries.schemaReady()) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"분석 저장소를 준비하고 있습니다.");
-        try {
-            q=q.withBotClassification(repository.botClassificationAvailable()).withClientContext(repository.clientContextAvailable()).withEntryEvidence(repository.entryEvidenceAvailable());
-            AnalyticsExploreResponse response=build(q,scope);
-            cache.entrySet().removeIf(e->!e.getValue().expires().isAfter(clock.instant()));
-            if(cache.size()>=32) cache.remove(cache.keySet().iterator().next());
-            cache.put(key,new Cached(clock.instant().plusSeconds(60),q,response,scope.flows(),scope.clues()));
-            return response;
-        } catch (ResponseStatusException error) { throw error; }
-        catch(RuntimeException error) { throw unavailable(); }
     }
     private static ResponseStatusException unavailable() {
         return new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"상세 분석 조회가 지연되고 있습니다. 잠시 후 다시 시도해 주세요.");
@@ -116,8 +136,7 @@ public class AnalyticsExploreService {
         }
         return truncated;
     }
-    private AnalyticsExploreResponse build(AnalyticsExploreQuery q,Scope scope) {
-        LocalDate today=clock.instant().atZone(AnalyticsExploreQuery.SEOUL).toLocalDate();
+    private AnalyticsExploreResponse build(AnalyticsExploreQuery q,Scope scope,LocalDate today) {
         LocalDate retained=today.minusDays(34);
         boolean detailed=!q.from().isBefore(retained);
         if(!detailed && !q.filters().isEmpty()) throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"상세 필터는 최근 35일 이내에서 사용할 수 있습니다.");

@@ -255,7 +255,7 @@ function quotaMarkup(label, metric, bytes = false) {
 
 async function loadCloudflare() {
   try {
-    const data = await fetchJson('/api/admin/v1/cloudflare/usage')
+    const data = await fetchJson('/api/admin/v1/cloudflare/usage?view=home', { cache: 'no-store' })
     if (!isHomeActive()) return false
     el('cloudflare-link').href = '/cloudflare.html'
     const selected = ['r2-a', 'workers-cpu', 'r2-b', 'd1-write']
@@ -300,11 +300,12 @@ async function loadServiceAnalytics() {
     const response = await fetchJson('/api/admin/v1/service-analytics/overview')
     if (!isHomeActive()) return false
     const data = response.data || {}
-    const current = data.current || {}
-    el('analytics-realtime-users').textContent = number(data.realtime?.activeUsers || 0)
-    el('analytics-active-users').textContent = number(current.activeUsers || 0)
-    el('analytics-views').textContent = number(current.views || 0)
-    el('analytics-key-events').textContent = number(current.keyEvents || 0)
+    const current = response.available ? data.current : null
+    const displayCount = value => value == null ? '—' : number(value)
+    el('analytics-realtime-users').textContent = displayCount(data.realtime?.activeUsers)
+    el('analytics-active-users').textContent = displayCount(current?.activeUsers)
+    el('analytics-views').textContent = displayCount(current?.views)
+    el('analytics-key-events').textContent = displayCount(current?.keyEvents)
     const change = response.data?.activeUsersChangePercent
     const changeTarget = el('analytics-active-change')
     changeTarget.className = ''
@@ -315,7 +316,7 @@ async function loadServiceAnalytics() {
       changeTarget.classList.add(change >= 0 ? 'is-up' : 'is-down')
     }
     const trend = data.trend || []
-    el('analytics-seven-total').textContent = `${number(trend.reduce((sum, item) => sum + Number(item.activeUsers || 0), 0))}명`
+    el('analytics-seven-total').textContent = trend.length ? `${number(trend.reduce((sum, item) => sum + Number(item.activeUsers || 0), 0))}명` : '—'
     renderAnalyticsMiniChart(trend)
     el('analytics-top-page').textContent = data.pages?.[0]?.label || '데이터 대기'
     el('analytics-top-channel').textContent = data.channels?.[0]?.label || '데이터 대기'

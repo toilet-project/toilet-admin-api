@@ -75,6 +75,89 @@ class ServiceAnalyticsServiceTest {
         assertThat(status.correctionWindowDays()).isEqualTo(14);
     }
 
+    @Test
+    void overviewDailyQueryKeepsMissingDatesSeparateFromDaysWithNoVisits() {
+        var source = new org.h2.jdbcx.JdbcDataSource();
+        source.setURL("jdbc:h2:mem:" + java.util.UUID.randomUUID() + ";MODE=MySQL;DB_CLOSE_DELAY=-1");
+        var jdbc = new org.springframework.jdbc.core.JdbcTemplate(source);
+        AnalyticsPreviewServer.createSchema(jdbc);
+        for (int day : List.of(9, 10, 14, 16)) {
+            jdbc.update("INSERT INTO service_analytics_daily_summary VALUES(?,?,?,?,?,?,?,?,?)",
+                    java.time.LocalDate.of(2026, 9, day), day == 14 ? 0 : day, 3, 4, 7, 2, 8, 32, java.sql.Timestamp.from(NOW));
+        }
+        var days = new ServiceAnalyticsRepository(jdbc).overviewDays(
+                java.time.LocalDate.parse("2026-09-10"), java.time.LocalDate.parse("2026-09-16"));
+        assertThat(days).extracting(day -> day.date().getDayOfMonth()).containsExactly(10, 14, 16);
+        assertThat(days.get(1).metrics().activeUsers()).isZero();
+        assertThat(days.getLast().metrics()).isEqualTo(new SummaryMetrics(16, 3, 4, 7, 2, 8, .5, 2));
+        assertThat(days.getLast().calculatedAt()).isEqualTo(NOW);
+    }
+
+    @Test
+    void homeUsesSevenDailyRowsForTrendAndOnlyTodayForMetricsAndHighlights() {
+        var repo = Mockito.mock(ServiceAnalyticsRepository.class);
+        var day = NOW.atZone(java.time.ZoneId.of("Asia/Seoul")).toLocalDate();
+        given(repo.schemaReady()).willReturn(true);
+        given(repo.overviewDays(day.minusDays(6), day)).willReturn(java.util.stream.IntStream.rangeClosed(1, 7)
+                .mapToObj(n -> new ServiceAnalyticsRepository.Day(day.minusDays(7 - n),
+                        new SummaryMetrics(n * 10, 0, 0, n * 30, 0, 0, 0, 0), NOW)).toList());
+        given(repo.realtime(NOW.minusSeconds(1800))).willReturn(
+                com.example.toiletadmin.analytics.dto.ServiceAnalyticsReportResponse.RealtimeMetrics.empty());
+        var service = service(repo);
+        var result = service.overview();
+        assertThat(result.data().current().activeUsers()).isEqualTo(70);
+        assertThat(result.data().previous().activeUsers()).isEqualTo(60);
+        assertThat(result.data().trend()).hasSize(7);
+        assertThat(result.data().trend().getFirst().date()).isEqualTo(day.minusDays(6).toString());
+        assertThat(result.data().realtime().activeUsers()).isZero();
+        assertThat(service.overview()).isSameAs(result);
+        Mockito.verify(repo).schemaReady();
+        Mockito.verify(repo).overviewDays(day.minusDays(6), day);
+        Mockito.verify(repo).realtime(NOW.minusSeconds(1800));
+        Mockito.verify(repo).dimensions("PAGE", day, day, 1);
+        Mockito.verify(repo).dimensions("CHANNEL", day, day, 1);
+        Mockito.verifyNoMoreInteractions(repo);
+    }
+
+    @Test
+    void realtimeFailureIsNotZeroAndDoesNotDiscardDailyDataOrPreventRetry() {
+        var repo = Mockito.mock(ServiceAnalyticsRepository.class);
+        var today = NOW.atZone(java.time.ZoneId.of("Asia/Seoul")).toLocalDate();
+        given(repo.schemaReady()).willReturn(true);
+        given(repo.overviewDays(any(), any())).willReturn(List.of(
+                new ServiceAnalyticsRepository.Day(today, SummaryMetrics.empty(), NOW)));
+        given(repo.realtime(any())).willThrow(new IllegalStateException()).willReturn(
+                com.example.toiletadmin.analytics.dto.ServiceAnalyticsReportResponse.RealtimeMetrics.empty());
+        var service = service(repo);
+        var result = service.overview();
+        assertThat(result.available()).isTrue();
+        assertThat(result.data().trend()).hasSize(1);
+        assertThat(result.data().activeUsersChangePercent()).isNull();
+        assertThat(result.data().current().activeUsers()).isZero();
+        assertThat(result.data().realtime()).isNull();
+        assertThat(service.overview().data().realtime().activeUsers()).isZero();
+    }
+
+    @Test
+    void missingDailyDataRemainsUnknownAndKoreanMidnightStartsANewPeriod() {
+        var repo = Mockito.mock(ServiceAnalyticsRepository.class);
+        var now = new java.util.concurrent.atomic.AtomicReference<>(Instant.parse("2026-09-16T14:59:59Z"));
+        Clock clock = Mockito.mock(Clock.class);
+        given(clock.instant()).willAnswer(call -> now.get());
+        given(repo.schemaReady()).willReturn(true);
+        given(repo.overviewDays(any(), any())).willReturn(List.of(
+                new ServiceAnalyticsRepository.Day(java.time.LocalDate.parse("2026-09-16"), SummaryMetrics.empty(), now.get())));
+        given(repo.realtime(any())).willReturn(
+                com.example.toiletadmin.analytics.dto.ServiceAnalyticsReportResponse.RealtimeMetrics.empty());
+        var service = new ServiceAnalyticsService(repo,clock);
+        assertThat(service.overview().data().current()).isNotNull();
+        now.set(now.get().plusSeconds(2));
+        var nextDay = service.overview();
+        assertThat(nextDay.status()).isEqualTo("WAITING_FOR_DATA");
+        assertThat(nextDay.data().current()).isNull();
+        assertThat(nextDay.data().previous()).isNotNull();
+    }
+
     private ServiceAnalyticsService service(ServiceAnalyticsRepository repository) {
         return new ServiceAnalyticsService(repository, Clock.fixed(NOW, ZoneOffset.UTC));
     }

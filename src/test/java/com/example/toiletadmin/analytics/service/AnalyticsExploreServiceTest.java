@@ -22,6 +22,33 @@ class AnalyticsExploreServiceTest {
         when(repo.trafficCoverage(any())).thenReturn(new long[3]);
         when(repo.entryClues(any())).thenReturn(new EntryClues(true,false,false,List.of()));
     }
+    @Test void differentFiltersCanLoadConcurrentlyButIdenticalQueriesShareOneResult() throws Exception {
+        var started = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        when(repo.quality(any())).thenAnswer(call -> {
+            AnalyticsExploreQuery q = call.getArgument(0);
+            if (q.filters().isEmpty()) {
+                started.countDown();
+                if (!release.await(8, java.util.concurrent.TimeUnit.SECONDS)) throw new AssertionError("Timed out");
+            }
+            return new long[4];
+        });
+        try (var pool = java.util.concurrent.Executors.newFixedThreadPool(3)) {
+            var first = pool.submit(() -> service.explore("today",null,null,Map.of(),true,"overview"));
+            try {
+                assertThat(started.await(3, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+                var same = pool.submit(() -> service.explore("today",null,null,Map.of(),true,"overview"));
+                var other = pool.submit(() -> service.explore("today",null,null,Map.of("source","naver"),true,"overview"));
+                assertThat(other.get(3, java.util.concurrent.TimeUnit.SECONDS).filters()).containsEntry("source","naver");
+                release.countDown();
+                assertThat(first.get()).isSameAs(same.get());
+                verify(repo,times(2)).quality(any());
+            } finally {
+                release.countDown();
+            }
+        }
+    }
+
     @Test void futureHoursAreNotZerosAndSameQueryIsCached(){
         var r=service.explore("today",null,null,Map.of());
         assertThat(r.comparisonAvailable()).isTrue();assertThat(r.hourly()).isTrue();
@@ -115,6 +142,39 @@ class AnalyticsExploreServiceTest {
         assertThat(refreshed.generatedAt()).isNotEqualTo(first.generatedAt());
         assertThat(refreshed.dimensions()).doesNotContainKey("event");verify(repo,times(2)).quality(any());
     }
+    @Test void crossingTheMinuteKeepsTheSnapshotForSixtySecondsIncludingNewTabs() {
+        var start = Instant.parse("2026-12-30T01:51:59Z");
+        Clock moving = mock(Clock.class);
+        when(moving.instant()).thenReturn(start);
+        var cached = new AnalyticsExploreService(repo, summaries, moving);
+        var first = cached.explore("30d", null, null, Map.of(), true, "overview");
+        when(moving.instant()).thenReturn(start.plusSeconds(2));
+        assertThat(cached.explore("30d", null, null, Map.of(), true, "overview")).isSameAs(first);
+        var sources = cached.explore("30d", null, null, Map.of(), true, "acquisition");
+        assertThat(sources.cutoff()).isEqualTo(first.cutoff());
+        verify(repo).entryClues(argThat(q -> q.until().equals(start)));
+        when(moving.instant()).thenReturn(start.plusSeconds(59));
+        assertThat(cached.explore("30d", null, null, Map.of(), true, "overview")).isSameAs(sources);
+        verify(repo).quality(any());
+        when(moving.instant()).thenReturn(start.plusSeconds(60));
+        assertThat(cached.explore("30d", null, null, Map.of(), true, "overview").cutoff())
+                .isNotEqualTo(first.cutoff());
+        verify(repo, times(2)).quality(any());
+    }
+
+    @Test void yesterdayAfterKstMidnightNeverReusesAnIncompleteToday() {
+        var midnight = Instant.parse("2026-12-29T15:00:00Z");
+        Clock moving = mock(Clock.class);
+        when(moving.instant()).thenReturn(midnight.minusSeconds(1));
+        var cached = new AnalyticsExploreService(repo, summaries, moving);
+        var open = cached.explore("today", null, null, Map.of(), true, "overview");
+        when(moving.instant()).thenReturn(midnight.plusSeconds(1));
+        var closed = cached.explore("yesterday", null, null, Map.of(), true, "overview");
+        assertThat(closed.from()).isEqualTo(open.from());
+        assertThat(closed.cutoff()).isNotEqualTo(open.cutoff());
+        verify(repo, times(2)).quality(any());
+    }
+
     @Test void filtersAndBotModeCannotReuseAnotherQueriesDimensions(){
         var base=service.explore("today",null,null,Map.of(),true,"overview");
         var filtered=service.explore("today",null,null,Map.of("source","naver"),true,"content");

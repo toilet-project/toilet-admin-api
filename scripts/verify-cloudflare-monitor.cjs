@@ -11,6 +11,7 @@ assert.equal(exhaustion({...metric,measuredAt:'2026-09-29T01:00:00Z'},usage),nul
 const empty={sections:{r2:{status:'OK',data:{lastHourPuts:0,previousHourPuts:0,getOk:0,getMissing:0,serverErrors:0}}}}
 assert.equal(assess(usage,empty,null).length,0)
 assert.ok(assess(usage,empty,5).some(a=>a.id==='budget'))
+assert.ok(!assess(usage,empty,5,{states:{usage:{status:'error'}}}).some(a=>a.id==='budget'))
 assert.ok(!assess({...usage,costSummary:{observedSubtotalUsd:null,projectedSubtotalUsd:null}},empty,5).some(a=>a.id==='budget'))
 assert.ok(assess(null,empty,5).some(a=>a.id==='cost-unavailable'))
 const spike={sections:{r2:{status:'OK',data:{lastHourPuts:1000,previousHourPuts:0,getOk:40,getMissing:60,serverErrors:1}}}}
@@ -52,6 +53,14 @@ async function verifyProgressiveLoading() {
   await refresh
   assert.equal(loader.states.r2.status,'error')
   assert.equal(loader.bundle.monitoring.sections.r2.data.puts24h,0,'A failed refresh must retain the last known value with error status')
+  const initialCost=loader.load(['usage'])
+  requests.at(-1).resolve({...usage,usagePeriodStart:'2099-09-29T00:00:00Z',usagePeriodEnd:'2099-10-28T00:00:00Z'})
+  await initialCost
+  assert.ok(loader.bundle.usage)
+  const nextBill=loader.load(['usage'])
+  requests.at(-1).resolve({status:'UNAVAILABLE',usagePeriodStart:'2099-10-29T00:00:00Z'})
+  await nextBill
+  assert.equal(loader.bundle.usage,undefined)
   console.log('Progressive loading, isolated failure/retry, deduplication and stale retention passed.')
 }
 verifyProgressiveLoading().catch(error=>{console.error(error);process.exitCode=1})

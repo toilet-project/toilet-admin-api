@@ -48,7 +48,7 @@ function dataFor(pathname) {
 
 // Run the shipped code unchanged apart from observing its bootstrap promise.
 // Deferred requests deliberately ignore cancellation to model an already queued response.
-async function workspace({delayedPath, delayJson = false, delayedStatus = 200, authStatus = 200, authError, roles = ['ADMIN']} = {}) {
+async function workspace({usageStart, delayedPath, delayJson = false, delayedStatus = 200, authStatus = 200, authError, roles = ['ADMIN']} = {}) {
   const elements = new Map(allIds.map(id => [id, element()]))
   elements.get('auth-shell').hidden = true
   const homeRoot = element(), card = element(), events = new Map(), requests = [], missingLookups = [], timers = new Map()
@@ -81,6 +81,9 @@ async function workspace({delayedPath, delayJson = false, delayedStatus = 200, a
     fetch: async (url, options) => {
       const pathname = new URL(url, 'https://admin.geupddong.com').pathname
       requests.push({pathname, query: new URL(url, 'https://admin.geupddong.com').searchParams, signal: options?.signal})
+      if (usageStart && pathname.endsWith('/cloudflare/usage') && requests.at(-1).query.get('background') === 'true') {
+        return {status: 200, ok: true, json: async () => usageStart}
+      }
       const isDelayed = pathname === delayedPath && !delayUsed
       if (isDelayed) delayUsed = true
       if (isDelayed && !delayJson) await delay
@@ -137,6 +140,48 @@ test('loaded home continues to render data and permits navigation', async () => 
   view.navigate()
   assert.equal(view.elements.get('auth-shell').hidden, true)
   assert.equal(view.timers.size, 0, 'Home polling is removed when leaving')
+})
+
+const usagePath = '/api/admin/v1/cloudflare/usage'
+const lastUsage = {
+  available: true, refreshing: true, stale: true, checkedAt: '2026-12-30T00:00:00Z',
+  metrics: [{id: 'r2-a', used: 275, included: 1000, status: 'OK'}],
+}
+test('usage shows dated values without blocking the other cards, and shares one refresh', async () => {
+  const view = await workspace({usageStart: lastUsage, delayedPath: usagePath})
+  const note = view.elements.get('cloudflare-note')
+  assert.match(note.textContent, /기준 · 최신 이용량 확인 중/)
+  assert.match(view.elements.get('cloudflare-quotas').innerHTML, /27.5%/)
+  assert.equal(view.elements.get('refresh').disabled, false)
+  assert.doesNotMatch(view.elements.get('home-status').textContent, /최신 상태/)
+  const retry = view.context.window.AdminHomeRefresh()
+  await view.flush()
+  assert.deepEqual(view.requests.filter(r => r.pathname === usagePath).map(r => r.query.get('background')), ['true', null])
+  view.release()
+  await Promise.all([retry, view.finished()])
+  assert.doesNotMatch(note.textContent, /확인 중/)
+  assert.match(view.elements.get('home-status').textContent, /최신 상태/)
+})
+
+test('cold usage renders four placeholders, no invented zeros, and aborts the follow-up on navigation', async () => {
+  const view = await workspace({usageStart: {available: false, refreshing: true, metrics: []}, delayedPath: usagePath})
+  const content = view.elements.get('cloudflare-quotas').innerHTML
+  assert.equal(content.match(/<strong>—<\/strong>/g)?.length, 4)
+  assert.doesNotMatch(content, /0%|확인 필요/)
+  view.navigate()
+  view.release()
+  await view.finished()
+  assert.deepEqual(view.missingLookups, [])
+  assert(view.requests.filter(r => r.pathname === usagePath).every(r => r.signal.aborted))
+})
+
+test('a failed refresh never passes previous usage off as current', async () => {
+  const view = await workspace({usageStart: lastUsage, delayedPath: usagePath, delayedStatus: 503})
+  view.release()
+  await view.finished()
+  assert.doesNotMatch(view.elements.get('cloudflare-quotas').innerHTML, /27.5%/)
+  assert.match(view.elements.get('cloudflare-note').textContent, /확인하지 못했습니다/)
+  assert.match(view.elements.get('home-status').textContent, /일부 항목/)
 })
 
 for (const delayedPath of homeEndpoints) {

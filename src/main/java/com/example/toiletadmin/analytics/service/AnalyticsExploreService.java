@@ -5,6 +5,12 @@ import com.example.toiletadmin.analytics.dto.AnalyticsExploreResponse.*;
 import com.example.toiletadmin.analytics.dto.ServiceAnalyticsReportResponse.SummaryMetrics;
 import java.time.*;
 import java.util.*;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Semaphore;
+import java.util.function.Supplier;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -39,6 +45,32 @@ public class AnalyticsExploreService {
     private final AnalyticsExploreRepository repository;
     private final ServiceAnalyticsRepository summaries;
     private final Clock clock;
+
+    // Extra JDBC work is capped across all filters and tabs of this singleton.
+    // A busy pool or a thread-bound transaction falls back to the calling thread.
+    private final Semaphore extraReads = new Semaphore(2);
+
+    private final class Reads implements AutoCloseable {
+        private final ExecutorService workers = Executors.newVirtualThreadPerTaskExecutor();
+
+        <T> CompletableFuture<T> read(Supplier<T> work) {
+            if (TransactionSynchronizationManager.isActualTransactionActive() || !extraReads.tryAcquire()) {
+                return CompletableFuture.completedFuture(work.get());
+            }
+            try {
+                return CompletableFuture.supplyAsync(() -> {
+                    try { return work.get(); }
+                    finally { extraReads.release(); }
+                }, workers);
+            } catch (RuntimeException | Error error) {
+                extraReads.release();
+                throw error;
+            }
+        }
+
+        // Never release a cache slot with unfinished reads, even after an exception.
+        @Override public void close() { workers.close(); }
+    }
     private record Cached(Instant expires,AnalyticsExploreQuery query,AnalyticsExploreResponse response,boolean flowsLoaded,boolean cluesLoaded) {
         boolean covers(Scope scope) {
             return scope.dimensions().stream().filter(type->response.detailed()||LEGACY_DIMENSIONS.containsKey(type)).allMatch(response.dimensions()::containsKey)
@@ -110,9 +142,19 @@ public class AnalyticsExploreService {
     private AnalyticsExploreResponse expand(Cached stored,Scope scope) {
         var r=stored.response(); var q=stored.query();
         Map<String,List<Row>> dimensions=new LinkedHashMap<>(r.dimensions()),prior=new LinkedHashMap<>(r.previousDimensions());
-        boolean truncated=appendDimensions(q,scope.dimensions(),dimensions,prior,r.detailed(),r.comparisonAvailable())||r.quality().rowsTruncated();
-        List<Flow> flows=r.detailed()&&scope.flows()&&!stored.flowsLoaded()?repository.flows(q):r.flows();
-        EntryClues clues=r.detailed()&&scope.clues()&&!stored.cluesLoaded()?repository.entryClues(q):r.entryClues();
+        boolean truncated;
+        List<Flow> flows;
+        EntryClues clues;
+        try (var reads = new Reads()) {
+            var newClues = r.detailed() && scope.clues() && !stored.cluesLoaded()
+                    ? reads.read(() -> repository.entryClues(q)) : CompletableFuture.completedFuture(r.entryClues());
+            var newFlows = r.detailed() && scope.flows() && !stored.flowsLoaded()
+                    ? reads.read(() -> repository.flows(q)) : CompletableFuture.completedFuture(r.flows());
+            truncated = appendDimensions(reads, q, scope.dimensions(), dimensions, prior, r.detailed(), r.comparisonAvailable())
+                    || r.quality().rowsTruncated();
+            flows = newFlows.join();
+            clues = newClues.join();
+        }
         var quality=r.quality(); List<String> notices=new ArrayList<>(r.notices());
         if(truncated&&!notices.contains(TRUNCATED_NOTICE)) notices.add(TRUNCATED_NOTICE);
         return new AnalyticsExploreResponse(r.generatedAt(),r.from(),r.to(),r.previousFrom(),r.previousTo(),r.cutoff(),r.hourly(),r.detailed(),r.comparisonAvailable(),
@@ -120,15 +162,28 @@ public class AnalyticsExploreService {
                 new Quality(quality.unknownPageViews(),quality.unattributedSessions(),quality.internalSessions(),quality.duplicateStarts(),truncated,quality.lastCalculatedAt(),quality.lastEventAt()),
                 notices,r.filters(),r.botFilter(),clues);
     }
-    private boolean appendDimensions(AnalyticsExploreQuery q,List<String> requested,Map<String,List<Row>> dimensions,Map<String,List<Row>> prior,boolean detailed,boolean compare) {
-        boolean truncated=false;
+    private boolean appendDimensions(Reads reads, AnalyticsExploreQuery q,List<String> requested,Map<String,List<Row>> dimensions,Map<String,List<Row>> prior,boolean detailed,boolean compare) {
+        boolean truncated = false;
+        if (detailed) {
+            record Pending(String type, CompletableFuture<List<Row>> current, CompletableFuture<List<Row>> previous) {}
+            List<Pending> pending = new ArrayList<>();
+            for (String type : requested) {
+                if (dimensions.containsKey(type)) continue;
+                pending.add(new Pending(type, reads.read(() -> repository.dimension(type, q)),
+                        compare ? reads.read(() -> repository.dimension(type, q.previous())) : null));
+            }
+            // Keep output and CSV order independent of JDBC completion order.
+            for (Pending job : pending) {
+                List<Row> rows = job.current().join();
+                truncated |= rows.size() > AnalyticsExploreRepository.ROW_LIMIT;
+                dimensions.put(job.type(), rows.stream().limit(AnalyticsExploreRepository.ROW_LIMIT).toList());
+                if (compare) prior.put(job.type(), job.previous().join().stream().limit(AnalyticsExploreRepository.ROW_LIMIT).toList());
+            }
+            return truncated;
+        }
         for(String type:requested) {
             if(dimensions.containsKey(type)) continue;
-            if(detailed) {
-                List<Row> rows=repository.dimension(type,q); truncated|=rows.size()>AnalyticsExploreRepository.ROW_LIMIT;
-                dimensions.put(type,rows.stream().limit(AnalyticsExploreRepository.ROW_LIMIT).toList());
-                if(compare) prior.put(type,repository.dimension(type,q.previous()).stream().limit(AnalyticsExploreRepository.ROW_LIMIT).toList());
-            } else if(LEGACY_DIMENSIONS.containsKey(type)) {
+            if(LEGACY_DIMENSIONS.containsKey(type)) {
                 var rows=summaries.dimensions(LEGACY_DIMENSIONS.get(type),q.from(),q.to(),AnalyticsExploreRepository.ROW_LIMIT+1);
                 truncated|=rows.size()>AnalyticsExploreRepository.ROW_LIMIT;
                 dimensions.put(type,rows.stream().limit(AnalyticsExploreRepository.ROW_LIMIT).map(r->new Row(r.key(),new Metrics(r.activeUsers(),r.sessions(),r.views(),r.eventCount(),r.keyEvents(),(long)(r.averageEngagementSeconds()*r.activeUsers()),0,0,0,0))).toList());
@@ -158,24 +213,43 @@ public class AnalyticsExploreService {
         List<Point> daily; List<Point> trend; List<Point> prevTrend=List.of();
         Metrics current; Metrics previous=null;
         Map<String,List<Row>> dimensions=new LinkedHashMap<>(), prior=new LinkedHashMap<>();
-        List<Flow> flows=List.of();
-        long[] quality=new long[4]; boolean truncated=false;
-        if(detailed) {
-            daily=repository.daily(q); current=sum(daily);
-            trend=complete(q,q.hourly()?repository.hourly(q):daily,first);
-            if(compare) { var p=q.previous(); var previousDaily=repository.daily(p); previous=sum(previousDaily);prevTrend=complete(p,p.hourly()?repository.hourly(p):previousDaily,first); }
-            if(scope.flows()) flows=repository.flows(q);
-            quality=repository.quality(q);
-        } else {
-            notices.add("이 기간은 일별 집계로 조회합니다. 시간대·세부 필터·이용 흐름은 원본 이벤트가 보관된 최근 35일에 제공됩니다.");
-            notices.add("일별 집계에는 출처와 접속 환경의 조합이 보관되지 않아 유입 채널·소스의 앱별 세분화는 제공하지 않습니다. 접속 환경 목록은 별도로 확인할 수 있습니다.");
-            current=metric(summaries.summary(q.from(),q.to()));
-            trend=summaries.trend(q.from(),q.to()).stream().map(p->new Point(p.date(),new Metrics(p.activeUsers(),p.sessions(),p.views(),0,p.keyEvents(),0,0,0,0,0))).toList();
-            notices.add("일별 접속 환경 집계는 수집·로그 보완이 된 날짜에만 제공됩니다. 오래된 미기록 구간은 복원할 수 없습니다.");
+        List<Flow> flows = List.of();
+        EntryClues clues = new EntryClues(false, q.entryEvidenceAvailable(), false, List.of());
+        var quality = new AnalyticsExploreRepository.DailySummary(List.of(), 0, 0, 0, 0);
+        long[] coverage = new long[3];
+        boolean truncated;
+        try (var reads = new Reads()) {
+            if (detailed) {
+                var starts = scope.clues() ? reads.read(() -> repository.entryClues(q)) : null;
+                var dailyResult = reads.read(() -> repository.dailySummary(q));
+                // Coverage intentionally includes excluded bots, even in landing-page subqueries.
+                var traffic = reads.read(() -> repository.trafficCoverage(q));
+                var flowResult = scope.flows() ? reads.read(() -> repository.flows(q)) : null;
+                var priorDaily = compare ? reads.read(() -> repository.daily(q.previous())) : null;
+                truncated = appendDimensions(reads, q, scope.dimensions(), dimensions, prior, true, compare);
+                quality = dailyResult.join();
+                daily = quality.points();
+                current = sum(daily);
+                trend = complete(q, q.hourly() ? repository.hourly(q) : daily, first);
+                if (compare) {
+                    var p = q.previous();
+                    var previousDaily = priorDaily.join();
+                    previous = sum(previousDaily);
+                    prevTrend = complete(p, p.hourly() ? repository.hourly(p) : previousDaily, first);
+                }
+                if (flowResult != null) flows = flowResult.join();
+                if (starts != null) clues = starts.join();
+                coverage = traffic.join();
+            } else {
+                truncated = appendDimensions(reads, q, scope.dimensions(), dimensions, prior, false, false);
+                notices.add("이 기간은 일별 집계로 조회합니다. 시간대·세부 필터·이용 흐름은 원본 이벤트가 보관된 최근 35일에 제공됩니다.");
+                notices.add("일별 집계에는 출처와 접속 환경의 조합이 보관되지 않아 유입 채널·소스의 앱별 세분화는 제공하지 않습니다. 접속 환경 목록은 별도로 확인할 수 있습니다.");
+                current=metric(summaries.summary(q.from(),q.to()));
+                trend=summaries.trend(q.from(),q.to()).stream().map(p->new Point(p.date(),new Metrics(p.activeUsers(),p.sessions(),p.views(),0,p.keyEvents(),0,0,0,0,0))).toList();
+                notices.add("일별 접속 환경 집계는 수집·로그 보완이 된 날짜에만 제공됩니다. 오래된 미기록 구간은 복원할 수 없습니다.");
+            }
         }
-        truncated=appendDimensions(q,scope.dimensions(),dimensions,prior,detailed,compare);
         if(truncated) notices.add(TRUNCATED_NOTICE);
-        long[] coverage=detailed?repository.trafficCoverage(q):new long[3];
         String botNote=!detailed?"35일 이전을 포함한 기간은 봇 제외 일별 집계만 제공합니다. 과거 미분류 기록은 재판별할 수 없습니다."
                 : !q.botClassificationAvailable()?"봇 분류 수집 전 기록입니다. 과거 봇 기록은 복원하거나 재판별할 수 없어 전환해도 수치가 같습니다."
                 : coverage[1]+coverage[0]==0 && coverage[2]>0?"이 기간은 봇 분류 수집 전 기록만 있어 전환해도 수치가 같습니다. 과거 기록은 재판별할 수 없습니다."
@@ -190,9 +264,9 @@ public class AnalyticsExploreService {
         return new AnalyticsExploreResponse(clock.instant(),q.from().toString(),q.to().toString(),q.previousFrom().toString(),q.previousTo().toString(),
                 q.until().atZone(AnalyticsExploreQuery.SEOUL).toLocalDateTime().toString(),q.hourly()&&detailed,detailed,compare,comparisonNote,
                 q.from().equals(q.to())?"일일 추정 방문자":"일별 추정 방문자 합계",current,previous,trend,prevTrend,dimensions,prior,flows,
-                new Quality(quality[0],quality[1],quality[2],quality[3],truncated,summaries.lastCalculatedAt(),summaries.lastEventAt()),notices,q.filters(),
+                new Quality(quality.unknownViews(),quality.unattributed(),quality.internal(),quality.repeated(),truncated,summaries.lastCalculatedAt(),summaries.lastEventAt()),notices,q.filters(),
                 new BotFilter(q.excludeBots(),q.botClassificationAvailable(),detailed,coverage[0],coverage[1],coverage[2],botNote),
-                detailed&&scope.clues()?repository.entryClues(q):new EntryClues(false,q.entryEvidenceAvailable(),false,List.of()));
+                clues);
     }
     private static Metrics metric(SummaryMetrics x) {
         return new Metrics(x.activeUsers(),x.sessions(),x.views(),0,x.keyEvents(),(long)(x.averageEngagementSeconds()*x.activeUsers()),0,0,0,0);

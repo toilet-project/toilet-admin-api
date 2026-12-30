@@ -18,20 +18,65 @@ class AnalyticsExploreServiceTest {
         when(repo.firstEventDate()).thenReturn(LocalDate.of(2026,9,15));
         when(repo.daily(any())).thenReturn(List.of());when(repo.hourly(any())).thenReturn(List.of());
         when(repo.dimension(anyString(),any())).thenReturn(List.of());when(repo.flows(any())).thenReturn(List.of());
-        when(repo.quality(any())).thenReturn(new long[4]);
+        when(repo.dailySummary(any())).thenReturn(new AnalyticsExploreRepository.DailySummary(List.of(),0,0,0,0));
         when(repo.trafficCoverage(any())).thenReturn(new long[3]);
         when(repo.entryClues(any())).thenReturn(new EntryClues(true,false,false,List.of()));
     }
+    @Test void extraReadersAreBoundedAcrossFiltersAndSaturationUsesTheCaller() throws Exception {
+        var entered = new java.util.concurrent.CountDownLatch(2);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        var threads = java.util.concurrent.ConcurrentHashMap.<Thread>newKeySet();
+        var empty = new AnalyticsExploreRepository.DailySummary(List.of(), 0, 0, 0, 0);
+        org.mockito.stubbing.Answer<Void> waitForRelease = invocation -> {
+            AnalyticsExploreQuery q = invocation.getArgument(0);
+            if (q.filters().isEmpty()) {
+                entered.countDown();
+                if (!release.await(8, java.util.concurrent.TimeUnit.SECONDS)) throw new AssertionError("Timed out");
+            } else {
+                threads.add(Thread.currentThread());
+            }
+            return null;
+        };
+        when(repo.dailySummary(any())).thenAnswer(call -> { waitForRelease.answer(call); return empty; });
+        when(repo.trafficCoverage(any())).thenAnswer(call -> { waitForRelease.answer(call); return new long[3]; });
+        when(repo.dimension(anyString(), any())).thenAnswer(call -> {
+            if (!call.getArgument(1, AnalyticsExploreQuery.class).filters().isEmpty()) threads.add(Thread.currentThread());
+            return List.of();
+        });
+        try (var executor = java.util.concurrent.Executors.newSingleThreadExecutor()) {
+            var first = executor.submit(() -> service.explore("30d", null, null, Map.of(), true, "overview"));
+            try {
+                assertThat(entered.await(4, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+                service.explore("30d", null, null, Map.of("device","mobile"), true, "overview");
+                assertThat(threads).containsExactly(Thread.currentThread());
+            } finally {
+                release.countDown();
+            }
+            assertThat(first.get().dimensions().keySet()).containsExactly("page", "source", "country", "client");
+        }
+    }
+
+    @Test void failedParallelReadDoesNotPublishAPartialResult() {
+        when(repo.dailySummary(any())).thenThrow(new IllegalStateException("hidden DB failure"));
+        assertThatThrownBy(() -> service.explore("30d",null,null,Map.of(),true,"overview"))
+                .hasMessageContaining("503").hasMessageNotContaining("hidden DB failure");
+        doReturn(new AnalyticsExploreRepository.DailySummary(List.of(), 2, 3, 4, 5)).when(repo).dailySummary(any());
+        var retry = service.explore("30d",null,null,Map.of(),true,"overview");
+        assertThat(retry.quality().duplicateStarts()).isEqualTo(5);
+        assertThat(service.explore("30d",null,null,Map.of(),true,"overview")).isSameAs(retry);
+        verify(repo, times(2)).dailySummary(any());
+    }
+
     @Test void differentFiltersCanLoadConcurrentlyButIdenticalQueriesShareOneResult() throws Exception {
         var started = new java.util.concurrent.CountDownLatch(1);
         var release = new java.util.concurrent.CountDownLatch(1);
-        when(repo.quality(any())).thenAnswer(call -> {
+        when(repo.dailySummary(any())).thenAnswer(call -> {
             AnalyticsExploreQuery q = call.getArgument(0);
             if (q.filters().isEmpty()) {
                 started.countDown();
                 if (!release.await(8, java.util.concurrent.TimeUnit.SECONDS)) throw new AssertionError("Timed out");
             }
-            return new long[4];
+            return new AnalyticsExploreRepository.DailySummary(List.of(),0,0,0,0);
         });
         try (var pool = java.util.concurrent.Executors.newFixedThreadPool(3)) {
             var first = pool.submit(() -> service.explore("today",null,null,Map.of(),true,"overview"));
@@ -42,7 +87,7 @@ class AnalyticsExploreServiceTest {
                 assertThat(other.get(3, java.util.concurrent.TimeUnit.SECONDS).filters()).containsEntry("source","naver");
                 release.countDown();
                 assertThat(first.get()).isSameAs(same.get());
-                verify(repo,times(2)).quality(any());
+                verify(repo,times(2)).dailySummary(any());
             } finally {
                 release.countDown();
             }
@@ -55,7 +100,7 @@ class AnalyticsExploreServiceTest {
         assertThat(r.trend()).hasSize(24);assertThat(r.trend().get(12).metrics()).isNotNull();
         assertThat(r.trend().get(13).metrics()).isNull();
         assertThat(service.explore("today",null,null,Map.of())).isSameAs(r);
-        verify(repo,times(1)).quality(any());
+        verify(repo,times(1)).dailySummary(any());
     }
     @Test void incompleteComparisonIsUnavailableInsteadOfInventingZeroBaseline(){
         var r=service.explore("7d",null,null,Map.of());
@@ -64,7 +109,7 @@ class AnalyticsExploreServiceTest {
     }
     @Test void oldDetailedFiltersAreRejectedRatherThanSilentlyIgnored(){
         assertThatThrownBy(()->service.explore("custom","2026-08-01","2026-08-31",Map.of("device","mobile"))).hasMessageContaining("400");
-        verify(repo,never()).daily(any());
+        verify(repo,never()).daily(any());verify(repo,never()).dailySummary(any());
     }
     @Test void botModeHasSeparateCacheAndHistoricalClassificationIsNotInvented(){
         when(repo.trafficCoverage(any())).thenReturn(new long[]{0,0,25});
@@ -107,7 +152,7 @@ class AnalyticsExploreServiceTest {
         var all=service.explore("today",null,null,Map.of());
         assertThat(all.dimensions()).hasSize(14);assertThat(all.previousDimensions()).hasSize(14);
         verify(repo,times(28)).dimension(anyString(),any());
-        verify(repo,times(2)).daily(any());verify(repo).quality(any());verify(repo).trafficCoverage(any());
+        verify(repo).daily(any());verify(repo).dailySummary(any());verify(repo).trafficCoverage(any());
         verify(repo).flows(any());verify(repo).entryClues(any());
         assertThat(all.generatedAt()).isEqualTo(overview.generatedAt());
         assertThat(all.current()).isEqualTo(overview.current());assertThat(all.trend()).isEqualTo(overview.trend());
@@ -126,7 +171,7 @@ class AnalyticsExploreServiceTest {
         doReturn(List.of()).when(repo).flows(any());
         var retried=service.explore("today",null,null,Map.of(),true,"behavior");
         assertThat(retried.dimensions()).containsKey("event");
-        verify(repo).quality(any());
+        verify(repo).dailySummary(any());
     }
     @Test void expansionUsesFrozenCutoffAndDoesNotExtendExpiry(){
         var now=new java.util.concurrent.atomic.AtomicReference<>(Instant.parse("2026-09-24T03:30:00Z"));
@@ -140,7 +185,7 @@ class AnalyticsExploreServiceTest {
         now.set(now.get().plusSeconds(11));
         var refreshed=cached.explore("today",null,null,Map.of(),true,"overview");
         assertThat(refreshed.generatedAt()).isNotEqualTo(first.generatedAt());
-        assertThat(refreshed.dimensions()).doesNotContainKey("event");verify(repo,times(2)).quality(any());
+        assertThat(refreshed.dimensions()).doesNotContainKey("event");verify(repo,times(2)).dailySummary(any());
     }
     @Test void crossingTheMinuteKeepsTheSnapshotForSixtySecondsIncludingNewTabs() {
         var start = Instant.parse("2026-12-30T01:51:59Z");
@@ -155,11 +200,11 @@ class AnalyticsExploreServiceTest {
         verify(repo).entryClues(argThat(q -> q.until().equals(start)));
         when(moving.instant()).thenReturn(start.plusSeconds(59));
         assertThat(cached.explore("30d", null, null, Map.of(), true, "overview")).isSameAs(sources);
-        verify(repo).quality(any());
+        verify(repo).dailySummary(any());
         when(moving.instant()).thenReturn(start.plusSeconds(60));
         assertThat(cached.explore("30d", null, null, Map.of(), true, "overview").cutoff())
                 .isNotEqualTo(first.cutoff());
-        verify(repo, times(2)).quality(any());
+        verify(repo, times(2)).dailySummary(any());
     }
 
     @Test void yesterdayAfterKstMidnightNeverReusesAnIncompleteToday() {
@@ -172,7 +217,7 @@ class AnalyticsExploreServiceTest {
         var closed = cached.explore("yesterday", null, null, Map.of(), true, "overview");
         assertThat(closed.from()).isEqualTo(open.from());
         assertThat(closed.cutoff()).isNotEqualTo(open.cutoff());
-        verify(repo, times(2)).quality(any());
+        verify(repo, times(2)).dailySummary(any());
     }
 
     @Test void filtersAndBotModeCannotReuseAnotherQueriesDimensions(){
@@ -181,7 +226,7 @@ class AnalyticsExploreServiceTest {
         var bots=service.explore("today",null,null,Map.of(),false,"behavior");
         assertThat(filtered).isNotSameAs(base);assertThat(bots).isNotSameAs(base);
         assertThat(base.dimensions()).doesNotContainKeys("screen","event");
-        verify(repo,times(3)).quality(any());
+        verify(repo,times(3)).dailySummary(any());
     }
     @Test void extendingHistoricalCutoffCacheDoesNotRenewItsSixtySecondLifetime(){
         var now=new java.util.concurrent.atomic.AtomicReference<>(Instant.parse("2026-09-24T03:30:00Z"));
@@ -193,7 +238,7 @@ class AnalyticsExploreServiceTest {
         now.set(now.get().plusSeconds(11));
         var refreshed=cached.explore("yesterday",null,null,Map.of(),true,"overview");
         assertThat(refreshed.generatedAt()).isNotEqualTo(first.generatedAt());
-        assertThat(refreshed.dimensions()).doesNotContainKey("screen");verify(repo,times(2)).quality(any());
+        assertThat(refreshed.dimensions()).doesNotContainKey("screen");verify(repo,times(2)).dailySummary(any());
     }
     @Test void historicalScopesUseDailyDimensionsWithoutInventingScreenOrFlowData(){
         when(summaries.summary(any(),any())).thenReturn(new com.example.toiletadmin.analytics.dto.ServiceAnalyticsReportResponse.SummaryMetrics(0,0,0,0,0,0,0,0));
@@ -223,7 +268,7 @@ class AnalyticsExploreServiceTest {
                     ()->service.explore("today",null,null,Map.of(),true,"behavior"));
             for(var task:executor.invokeAll(work)) task.get();
         }
-        verify(repo).quality(any());verify(repo,times(18)).dimension(anyString(),any());
+        verify(repo).dailySummary(any());verify(repo,times(18)).dimension(anyString(),any());
         verify(repo).flows(any());verify(repo).entryClues(any());
     }
 }

@@ -253,29 +253,55 @@ function quotaMarkup(label, metric, bytes = false) {
   return `<div><div><span>${label}</span><strong>${used} <small>/ ${limit} · ${metric.usedPercent}%</small></strong></div><div class="quota-track ${level}" role="progressbar" aria-label="${label} 이용률" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${metric.usedPercent}"><i style="width:${Math.min(metric.usedPercent, 100)}%"></i></div></div>`
 }
 
+const homeUsageUrl = '/api/admin/v1/cloudflare/usage?view=home'
+const quotaNames = [
+  ['r2-a', 'R2 Class A · 저장·목록'], ['workers-cpu', 'Workers CPU'],
+  ['r2-b', 'R2 Class B · 읽기'], ['d1-write', 'D1 행 쓰기'],
+]
+
+function showUsage(data) {
+  const updating = data.refreshing === true
+  const note = el('cloudflare-note')
+  const quotas = el('cloudflare-quotas')
+  quotas.setAttribute('aria-busy', String(updating))
+  quotas.innerHTML = quotaNames.map(([id, label]) => {
+    const metric = data.metrics?.find(item => item.id === id)
+    if (!metric || metric.used == null || metric.status === 'STALE') {
+      const placeholder = updating && !data.available ? '—' : '확인 필요'
+      return `<div class="quota-item"><div><span>${label}</span><strong>${placeholder}</strong></div><div class="quota-track" aria-hidden="true"></div></div>`
+    }
+    const percent = metric.included > 0 ? metric.used * 100 / metric.included : 0
+    return quotaMarkup(label, {used: metric.used, limit: metric.included, usedPercent: Math.round(percent * 10) / 10, status: metric.status})
+  }).join('')
+  note.title = data.message || ''
+  if (updating) {
+    note.textContent = data.stale && data.checkedAt
+      ? `${formatDateTime(data.checkedAt)} 기준 · 최신 이용량 확인 중`
+      : '이용량을 확인하고 있습니다.'
+  } else if (data.available) {
+    const period = `${formatMonthDay(data.usagePeriodStart)}–${formatMonthDay(data.usagePeriodEnd)}`
+    note.textContent = `${data.planLabel} · 청구 주기 ${period} · ${formatDateTime(data.checkedAt)} 조회`
+  } else {
+    const last = data.lastSuccessfulAt ? ` · 마지막 성공 ${formatDateTime(data.lastSuccessfulAt)}` : ''
+    note.textContent = `${data.message || '이용량을 확인하지 못했습니다.'}${last}`
+  }
+}
+
 async function loadCloudflare() {
   try {
-    const data = await fetchJson('/api/admin/v1/cloudflare/usage?view=home', { cache: 'no-store' })
+    const data = await fetchJson(homeUsageUrl + '&background=true', { cache: 'no-store' })
     if (!isHomeActive()) return false
-    el('cloudflare-link').href = '/cloudflare.html'
-    const selected = ['r2-a', 'workers-cpu', 'r2-b', 'd1-write']
-    el('cloudflare-quotas').innerHTML = selected.map(id => {
-      const metric = data.metrics?.find(item => item.id === id)
-      if (!metric || metric.used == null || metric.status === 'STALE') {
-        return `<div><div><span>${id === 'r2-a' ? 'R2 Class A · 저장·목록' : id === 'r2-b' ? 'R2 Class B · 읽기' : id === 'workers-cpu' ? 'Workers CPU' : 'D1 행 쓰기'}</span><strong>확인 필요</strong></div></div>`
-      }
-      const percent = metric.included > 0 ? metric.used * 100 / metric.included : 0
-      return quotaMarkup(metric.label, {used: metric.used, limit: metric.included, usedPercent: Math.round(percent * 10) / 10, status: metric.status})
-    }).join('')
-    const lastSuccess = data.lastSuccessfulAt ? ` · 마지막 성공 ${formatDateTime(data.lastSuccessfulAt)}` : ''
-    const period = `${formatMonthDay(data.usagePeriodStart)}–${formatMonthDay(data.usagePeriodEnd)}`
-    el('cloudflare-note').textContent = data.available
-      ? `${data.planLabel} · ${period} 청구 주기 · ${formatDateTime(data.checkedAt)} 조회 · ${data.message} · 자세한 예상액과 미집계 항목은 상세 화면에서 확인하세요.`
-      : `${data.message}${lastSuccess}`
-    return data.available
+    showUsage(data)
+    if (!data.refreshing) return data.available
+    // One follow-up joins the server's ongoing request. Never poll on a timer.
+    const updated = await fetchJson(homeUsageUrl, { cache: 'no-store' })
+    if (!isHomeActive()) return false
+    showUsage(updated)
+    return updated.available
   } catch (error) {
     if (!isHomeActive()) return false
-    el('cloudflare-note').textContent = 'Cloudflare 이용량을 확인하지 못했습니다.'
+    if (error instanceof AuthError) return handleAuthError(error)
+    showUsage({ message: 'Cloudflare 이용량을 확인하지 못했습니다.' })
     return false
   }
 }
@@ -556,19 +582,31 @@ function handleAuthError(error) {
   return false
 }
 
+let homeRefreshNumber = 0
+let usageInFlight = null
+
 async function refreshAll() {
   if (!isHomeActive()) return
+  const cycle = ++homeRefreshNumber
   const button = el('refresh')
   button.disabled = true
   el('home-status').textContent = '운영 데이터를 새로 확인하고 있습니다.'
+  const active = () => isHomeActive() && cycle === homeRefreshNumber
+  const visible = () => active() && !el('dashboard-shell').hidden
+  if (!usageInFlight) usageInFlight = loadCloudflare().finally(() => { usageInFlight = null })
+  const usage = usageInFlight
   try {
-    const results = await Promise.all([loadOperations(), loadHomeHost(), loadCloudflare(), loadServiceAnalytics(), loadDashboard(), loadAllReviews()])
-    if (isHomeActive() && !el('dashboard-shell').hidden) {
-      const time = new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date())
-      el('home-status').textContent = results.every(Boolean) ? `${time} 기준 최신 상태입니다.` : `${time} 기준 · 일부 항목을 확인하지 못했습니다.`
-    }
+    const results = await Promise.all([loadOperations(), loadHomeHost(), loadServiceAnalytics(), loadDashboard(), loadAllReviews()])
+    if (!visible()) return
+    // Slow external usage must not keep the other cards or refresh button busy.
+    button.disabled = false
+    const time = new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date())
+    const failed = time + ' 기준 · 일부 항목을 확인하지 못했습니다.'
+    el('home-status').textContent = results.every(Boolean) ? time + ' 조회 · Cloudflare 확인 중' : failed
+    const available = await usage
+    if (visible()) el('home-status').textContent = results.every(Boolean) && available ? time + ' 기준 최신 상태입니다.' : failed
   } finally {
-    if (isHomeActive()) button.disabled = false
+    if (active()) button.disabled = false
   }
 }
 

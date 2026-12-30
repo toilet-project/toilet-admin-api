@@ -116,17 +116,29 @@ public class AnalyticsExploreRepository {
             return new Flow(name,steps);
         }).getFirst();
     }
-    public long[] quality(AnalyticsExploreQuery q) {
-        Where w=where(q);
-        String sql="""
-            SELECT SUM(unknown_views), SUM(unattributed), SUM(internal), SUM(repeated) FROM (
-            SELECT SUM(CASE WHEN event_name='page_view' AND page_key='/other' THEN 1 ELSE 0 END) AS unknown_views,
+    // Quality counters have the same filters and daily distinct-session boundaries
+    // as the current trend. The comparison period needs only daily(), without these columns.
+    record DailySummary(List<Point> points, long unknownViews, long unattributed, long internal, long repeated) {}
+
+    DailySummary dailySummary(AnalyticsExploreQuery q) {
+        Where w = where(q);
+        String sql = "SELECT occurred_date AS bucket," + COUNTS + """
+            ,SUM(CASE WHEN event_name='page_view' AND page_key='/other' THEN 1 ELSE 0 END) AS unknown_views,
              COUNT(DISTINCT CASE WHEN event_name='session_start' AND source_key IN ('none','unknown') THEN session_hash END) AS unattributed,
-             COUNT(DISTINCT CASE WHEN event_name='session_start' AND channel_key='Internal' THEN session_hash END) AS internal,
-             SUM(CASE WHEN event_name='session_start' THEN 1 ELSE 0 END)-COUNT(DISTINCT CASE WHEN event_name='session_start' THEN session_hash END) AS repeated
+             COUNT(DISTINCT CASE WHEN event_name='session_start' AND channel_key='Internal' THEN session_hash END) AS internal_count,
+             SUM(CASE WHEN event_name='session_start' THEN 1 ELSE 0 END) AS start_count
             FROM service_analytics_event
-            """+w.sql()+" GROUP BY occurred_date) daily";
-        return query(sql,w.args(),(rs,n)->new long[]{rs.getLong(1),rs.getLong(2),rs.getLong(3),rs.getLong(4)}).getFirst();
+            """ + w.sql() + " GROUP BY occurred_date ORDER BY occurred_date";
+        long[] totals = new long[4];
+        List<Point> points = query(sql, w.args(), (rs, n) -> {
+            Metrics metrics = metrics(rs);
+            totals[0] += rs.getLong("unknown_views");
+            totals[1] += rs.getLong("unattributed");
+            totals[2] += rs.getLong("internal_count");
+            totals[3] += rs.getLong("start_count") - metrics.sessions();
+            return new Point(rs.getDate("bucket").toLocalDate().toString(), metrics);
+        });
+        return new DailySummary(points, totals[0], totals[1], totals[2], totals[3]);
     }
     public java.time.LocalDate firstEventDate() {
         return jdbc.queryForObject("SELECT MIN(occurred_date) FROM service_analytics_event",(rs,n)->
@@ -167,9 +179,11 @@ public class AnalyticsExploreRepository {
         String categoryTotals=REVIEW_KEYS.stream().map(key->"COALESCE(SUM(CASE WHEN review_key='"+key+"' THEN sessions ELSE 0 END),0) AS "+key).collect(java.util.stream.Collectors.joining(","));
         String sql="WITH filtered AS (SELECT event_id,occurred_date,session_hash,event_name,page_key,source_key,channel_key,device_type,os_family,browser_family,engagement_seconds,"
                 +column("client",q)+" AS client,"+column("evidence",q)+" AS evidence,"+column("entry",q)+" AS entry,"+column("navigation",q)+" AS navigation,"+traffic+" AS traffic FROM service_analytics_event"+w.sql()+"),"
-                +" starts AS (SELECT *,ROW_NUMBER() OVER(PARTITION BY occurred_date,session_hash ORDER BY event_id) AS seq FROM filtered WHERE event_name='session_start'),"
-                +" legacy_starts AS (SELECT *,ROW_NUMBER() OVER(PARTITION BY occurred_date,session_hash ORDER BY event_id) AS seq FROM filtered WHERE event_name='session_start' AND source_key IN ('none','unknown') AND channel_key IN ('Direct','Unassigned')),"
+                // Keep the first start and first unattributed start independent for mixed sessions.
+                // event_id is the primary key, so neither cohort requires sorting all starts.
                 +" activity AS (SELECT occurred_date,session_hash,COUNT(*) AS events,SUM(CASE WHEN event_name='session_start' THEN 1 ELSE 0 END) AS starts,"
+                +"MIN(CASE WHEN event_name='session_start' THEN event_id END) AS start_id,"
+                +"MIN(CASE WHEN event_name='session_start' AND source_key IN ('none','unknown') AND channel_key IN ('Direct','Unassigned') THEN event_id END) AS legacy_start_id,"
                 +"SUM(CASE WHEN event_name='page_view' THEN 1 ELSE 0 END) AS views,"
                 +"MAX(CASE WHEN event_name='toilet_detail_open' THEN 1 ELSE 0 END) AS detail,MAX(CASE WHEN event_name IN ('toilet_search','nearby_search') THEN 1 ELSE 0 END) AS search_used,"
                 +"MAX(CASE WHEN event_name NOT IN ('session_start','page_view','engagement') THEN 1 ELSE 0 END) AS used,COALESCE(SUM(engagement_seconds),0) AS engagement,"
@@ -183,7 +197,7 @@ public class AnalyticsExploreRepository {
                 +"WHEN s.navigation IN ('RELOAD','HISTORY','CONTINUATION') THEN 'REENTRY' "
                 +"WHEN a.views=1 AND s.source_key IN ('none','unknown') AND s.channel_key IN ('Direct','Unassigned') THEN CASE WHEN a.engagement=0 THEN 'PASSIVE_SINGLE_VIEW' ELSE 'TIMED_SINGLE_VIEW' END "
                 +"WHEN a.engagement>0 THEN 'OBSERVED_ACTIVITY' ELSE 'OTHER_UNFLAGGED' END AS review_key "
-                +"FROM starts s JOIN activity a ON a.occurred_date=s.occurred_date AND a.session_hash=s.session_hash WHERE s.seq=1),"
+                +"FROM activity a JOIN filtered s ON s.event_id=a.start_id AND a.occurred_date=s.occurred_date AND a.session_hash=s.session_hash),"
                 +" cohorts AS (SELECT device_type,os_family,browser_family,page_key,client,entry,navigation,source_key,channel_key,traffic,review_key,COUNT(*) AS sessions,"
                 +"SUM(views) AS views,SUM(detail) AS details,SUM(search_used) AS searches,SUM(engagement) AS engagement FROM reviewed "
                 +"GROUP BY device_type,os_family,browser_family,page_key,client,entry,navigation,source_key,channel_key,traffic,review_key),"
@@ -191,7 +205,7 @@ public class AnalyticsExploreRepository {
                 +" legacy_cohorts AS (SELECT s.device_type,s.os_family,s.browser_family,s.page_key,s.client,s.entry,s.navigation,"
                 +"NULL AS source_key,NULL AS channel_key,NULL AS traffic,NULL AS review_key,COUNT(*) AS sessions,"
                 +"SUM(a.views) AS views,SUM(a.detail) AS details,SUM(a.search_used) AS searches,SUM(a.engagement) AS engagement "
-                +"FROM legacy_starts s JOIN activity a ON a.occurred_date=s.occurred_date AND a.session_hash=s.session_hash WHERE s.seq=1 "
+                +"FROM activity a JOIN filtered s ON s.event_id=a.legacy_start_id AND a.occurred_date=s.occurred_date AND a.session_hash=s.session_hash "
                 +"GROUP BY s.device_type,s.os_family,s.browser_family,s.page_key,s.client,s.entry,s.navigation),"
                 +" ranked AS (SELECT 'review' AS collection,c.*,ROW_NUMBER() OVER(ORDER BY sessions DESC,device_type,os_family,browser_family,page_key,client,entry,navigation,source_key,channel_key,traffic,review_key) AS rank_position FROM cohorts c "
                 +"UNION ALL SELECT 'legacy' AS collection,l.*,ROW_NUMBER() OVER(ORDER BY sessions DESC,device_type,os_family,browser_family,page_key,client,entry,navigation) AS rank_position FROM legacy_cohorts l),"

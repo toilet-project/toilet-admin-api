@@ -1,5 +1,6 @@
 package com.example.toiletadmin.cloudflare.service;
 
+import com.example.toiletadmin.monitoring.UsageTimings;
 import com.example.toiletadmin.cloudflare.dto.CloudflareUsageResponse;
 import com.example.toiletadmin.cloudflare.dto.CloudflareUsageResponse.*;
 import com.example.toiletadmin.cloudflare.service.CloudflareAnalyticsClient.Dataset;
@@ -34,6 +35,9 @@ public class CloudflareUsageService {
     private final int billingCycleDay;
     private final long workersRequestIncluded, d1RowsReadIncluded, r2StorageByteIncluded;
     private final Clock clock;
+    private static final Set<Dataset> HOME = Set.of(Dataset.R2, Dataset.WORKERS, Dataset.D1);
+    private static final Set<String> HOME_METRICS = Set.of("r2-a", "r2-b", "workers-cpu", "d1-write");
+    private final java.util.concurrent.locks.ReentrantLock refreshLock = new java.util.concurrent.locks.ReentrantLock();
     private volatile CacheEntry cache;
 
     @Autowired
@@ -59,31 +63,72 @@ public class CloudflareUsageService {
         this.r2StorageByteIncluded = r2StorageByteIncluded; this.dashboardUrl = dashboardUrl; this.clock = clock;
     }
 
+    public HomeUsage getHomeUsage() {
+        return load(true).home();
+    }
+
     public CloudflareUsageResponse getUsage() {
-        Instant now = clock.instant();
-        synchronized (this) {
+        return load(false).detail();
+    }
+
+    private CacheEntry load(boolean homeOnly) {
+        String view = homeOnly ? "home" : "detail";
+        var current = cache;
+        if (current != null && current.covers(homeOnly, clock.instant())) {
+            UsageTimings.cache("cloudflare", view, true);
+            return current;
+        }
+        refreshLock.lock();
+        try {
+            Instant now = clock.instant();
+            current = cache;
+            boolean hit = current != null && current.covers(homeOnly, now);
+            UsageTimings.cache("cloudflare", view, hit);
+            if (hit) return current;
+
             UsagePeriod period = period(now);
-            if (cache != null && now.isBefore(cache.expiresAt()) && cache.response().usagePeriodStart().equals(period.start())) {
-                return cache.response();
-            }
-            CloudflareUsageResponse previous = cache != null && cache.response().usagePeriodStart().equals(period.start())
-                    ? cache.response() : null;
-            var response = refresh(now, period, previous);
-            cache = new CacheEntry(response, now.plus(cacheDuration));
-            return response;
+            if (current != null && !current.period().equals(period)) current = null;
+            boolean expand = current != null && current.covers(true, now);
+            Instant checked = expand ? current.home().checkedAt() : now;
+            Instant cutoff = checked.minusSeconds(900).truncatedTo(ChronoUnit.MINUTES);
+            var needed = EnumSet.allOf(Dataset.class);
+            if (homeOnly) needed.retainAll(HOME);
+            if (expand) needed.removeAll(HOME);
+            var rows = fetch(needed, period, cutoff);
+            var previous = current == null ? List.<CostMetric>of() : current.previousMetrics();
+            var core = expand ? current.core() : core(rows, period, cutoff, current == null ? List.of() : current.core().metrics());
+            var home = expand ? current.home() : home(core, checked, period, current);
+            // The original cutoff and expiry also apply to a later detail request.
+            Instant success = current == null ? null : current.lastSuccess();
+            if (core.metrics().stream().anyMatch(CloudflareUsageService::fresh)) success = checked;
+            var detail = homeOnly ? null : detail(rows, core, checked, period, cutoff, previous, success);
+            cache = new CacheEntry(period, checked.plus(cacheDuration), core, home, detail,
+                    detail == null ? previous : detail.metrics(), detail == null ? success : detail.lastSuccessfulAt());
+            return cache;
+        } finally {
+            refreshLock.unlock();
         }
     }
 
-    private CloudflareUsageResponse refresh(Instant now, UsagePeriod period, CloudflareUsageResponse previous) {
-        // A fixed ingestion allowance is visible in the response; Analytics remains an estimate, not billing data.
-        Instant cutoff = now.minusSeconds(900).truncatedTo(ChronoUnit.MINUTES);
+    private HomeUsage home(Core core, Instant checked, UsagePeriod period, CacheEntry previous) {
+        var selected = core.metrics().stream().filter(m -> HOME_METRICS.contains(m.id())).toList();
+        boolean available = selected.stream().anyMatch(CloudflareUsageService::fresh);
+        var lastSuccess = available ? checked : previous == null ? null : previous.home().lastSuccessfulAt();
+        var metrics = selected.stream().map(m -> new HomeMetric(m.id(), m.label(), fresh(m) ? m.used() : null,
+                m.included(), m.status())).toList();
+        return new HomeUsage(available, planLabel, checked, lastSuccess, period.start(),
+                period.end().minus(Duration.ofDays(1)), available ? "최근 집계 기준입니다." : "이용량을 확인하지 못했습니다.", metrics);
+    }
+
+    private Map<Dataset, JsonNode> fetch(Set<Dataset> needed, UsagePeriod period, Instant cutoff) {
         Map<Dataset, JsonNode> rows = new EnumMap<>(Dataset.class);
         if (enabled && client.isConfigured() && cutoff.isAfter(period.start())) {
             try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
                 Map<Dataset, Future<JsonNode>> futures = new EnumMap<>(Dataset.class);
-                for (Dataset dataset : Dataset.values()) {
-                    futures.put(dataset, executor.submit(() -> client.queryDataset(dataset,
-                            dataset.storage ? cutoff.minus(Duration.ofDays(2)) : period.start(), cutoff)));
+                for (Dataset dataset : needed) {
+                    futures.put(dataset, executor.submit(() -> UsageTimings.measure("cost", dataset.name(),
+                            () -> client.queryDataset(dataset,
+                                    dataset.storage ? cutoff.minus(Duration.ofDays(2)) : period.start(), cutoff))));
                 }
                 for (var entry : futures.entrySet()) {
                     try { rows.put(entry.getKey(), entry.getValue().get()); }
@@ -97,8 +142,11 @@ public class CloudflareUsageService {
             }
         }
 
+        return rows;
+    }
+
+    private Core core(Map<Dataset, JsonNode> rows, UsagePeriod period, Instant cutoff, List<CostMetric> previous) {
         List<CostMetric> metrics = new ArrayList<>();
-        List<ResourceUsage> resources = new ArrayList<>();
         List<OperationUsage> operations = operations(rows.get(Dataset.R2));
         boolean r2Known = rows.get(Dataset.R2) != null && operations != null;
         metrics.add(counter("r2-a", "R2 Class A · 저장·목록", "R2", operationTotal(operations, "Standard", "A", r2Known),
@@ -120,6 +168,15 @@ public class CloudflareUsageService {
         metrics.add(counter("d1-write", "D1 행 쓰기", "D1", sum(rows.get(Dataset.D1), "rowsWritten"),
                 50_000_000, "rows", 1_000_000, 1, false, "$1 / 초과 100만 행", D1_URL, period, cutoff));
 
+        restoreMissing(metrics, previous);
+        var resources = new ArrayList<ResourceUsage>();
+        addCoreResources(resources, rows.get(Dataset.WORKERS), rows.get(Dataset.D1), rows.get(Dataset.R2));
+        return new Core(List.copyOf(metrics), List.copyOf(resources), operations == null ? List.of() : operations);
+    }
+
+    private CloudflareUsageResponse detail(Map<Dataset, JsonNode> rows, Core core, Instant now, UsagePeriod period,
+            Instant cutoff, List<CostMetric> previous, Instant previousSuccess) {
+        List<CostMetric> metrics = new ArrayList<>();
         JsonNode r2Storage = rows.get(Dataset.R2_STORAGE), d1Storage = rows.get(Dataset.D1_STORAGE);
         Map<String, JsonNode> buckets = latest(r2Storage, "bucketName", true);
         Map<String, JsonNode> databases = latest(d1Storage, "databaseId", false);
@@ -143,24 +200,15 @@ public class CloudflareUsageService {
         metrics.add(unknown("do-storage", "Durable Objects 저장·행 사용량", "Durable Objects",
                 "SQLite/KV 저장소별 과금 집계는 추가 연동이 필요합니다. 요청·실행량에는 포함되지 않습니다.", DO_URL));
 
-        addResources(resources, rows.get(Dataset.WORKERS), rows.get(Dataset.D1), rows.get(Dataset.R2), buckets, databases);
-        // Retain last good per-meter values only inside the same billing period. Stale values are never priced.
-        if (previous != null) {
-            for (int i = 0; i < metrics.size(); i++) {
-                CostMetric metric = metrics.get(i);
-                if (metric.used() != null) continue;
-                CostMetric old = previous.metrics().stream().filter(m -> m.id().equals(metric.id()) && m.used() != null).findFirst().orElse(null);
-                if (old != null) metrics.set(i, new CostMetric(metric.id(), metric.label(), metric.service(), old.used(),
-                        metric.included(), metric.unit(), "STALE", metric.periodKind(), null, null, null, metric.rateLabel(),
-                        "조회 실패 · 마지막 성공값입니다. 현재 비용 계산에서 제외합니다.", metric.sourceUrl(), old.measuredAt()));
-            }
-        }
+        restoreMissing(metrics, previous);
+        metrics.addAll(0, core.metrics());
+        var resources = withStorage(core.resources(), buckets, databases);
         int priced = (int) metrics.stream().filter(m -> m.estimatedOverageUsd() != null).count();
         Double subtotal = priced == 0 ? null : metrics.stream().filter(m -> m.estimatedOverageUsd() != null).mapToDouble(CostMetric::estimatedOverageUsd).sum();
         Double projected = priced == 0 || metrics.stream().filter(m -> m.estimatedOverageUsd() != null).anyMatch(m -> m.projectedOverageUsd() == null)
                 ? null : metrics.stream().filter(m -> m.projectedOverageUsd() != null).mapToDouble(CostMetric::projectedOverageUsd).sum();
         boolean warn = metrics.stream().anyMatch(m -> m.status().equals("WARN") || m.status().equals("OVER"));
-        boolean anyFresh = metrics.stream().anyMatch(m -> m.used() != null && !m.status().equals("STALE"));
+        boolean anyFresh = metrics.stream().anyMatch(CloudflareUsageService::fresh);
         int unavailable = (int) metrics.stream().filter(m -> m.used() == null || m.status().equals("STALE")).count();
         String status = !anyFresh ? "UNAVAILABLE" : warn ? "WARN" : unavailable > 0 ? "PARTIAL" : "UP";
         String message = !anyFresh ? "이용량을 확인하지 못했습니다. 미확인 항목은 0으로 간주하지 않습니다."
@@ -168,11 +216,29 @@ public class CloudflareUsageService {
                 : "조회된 항목 기준입니다. 미집계 비용과 예상액을 함께 확인하세요.";
         var summary = new CostSummary(subtotal, projected, 5, priced, metrics.size() - priced,
                 "집계 가능한 항목의 초과액 소계입니다. Workers 기본요금 $5, 저장 GB-month, 로그·DO 저장 비용, 미분류 요청, 세금·할인·환율은 제외합니다. 계정 전체의 운영·미리보기·다른 앱을 포함합니다.");
-        Instant lastSuccess = anyFresh ? now : previous == null ? null : previous.lastSuccessfulAt();
+        Instant lastSuccess = anyFresh ? now : previousSuccess;
         return new CloudflareUsageResponse(anyFresh, status, planLabel, now, lastSuccess, period.start(),
                 period.end().minus(Duration.ofDays(1)), dashboardUrl, legacy(metrics, "workers-requests", workersRequestIncluded, "requests"),
                 legacy(metrics, "d1-read", d1RowsReadIncluded, "rows"), legacy(metrics, "r2-storage", r2StorageByteIncluded, "bytes"),
-                message, List.copyOf(metrics), List.copyOf(resources), operations == null ? List.of() : operations, summary, cutoff);
+                message, List.copyOf(metrics), resources, core.operations(), summary, cutoff);
+    }
+
+    private static boolean fresh(CostMetric m) {
+        return m.used() != null && !"STALE".equals(m.status());
+    }
+
+    private static void restoreMissing(List<CostMetric> metrics, List<CostMetric> previous) {
+        // Retain last good per-meter values only inside the same billing period. Stale values are never priced.
+        if (!previous.isEmpty()) {
+            for (int i = 0; i < metrics.size(); i++) {
+                CostMetric metric = metrics.get(i);
+                if (metric.used() != null) continue;
+                CostMetric old = previous.stream().filter(m -> m.id().equals(metric.id()) && m.used() != null).findFirst().orElse(null);
+                if (old != null) metrics.set(i, new CostMetric(metric.id(), metric.label(), metric.service(), old.used(),
+                        metric.included(), metric.unit(), "STALE", metric.periodKind(), null, null, null, metric.rateLabel(),
+                        "조회 실패 · 마지막 성공값입니다. 현재 비용 계산에서 제외합니다.", metric.sourceUrl(), old.measuredAt()));
+            }
+        }
     }
 
     private CostMetric counter(String id, String label, String service, Double used, double included, String unit,
@@ -273,22 +339,13 @@ public class CloudflareUsageService {
         }
         return oldest;
     }
-    private static void addResources(List<ResourceUsage> out, JsonNode workers, JsonNode d1, JsonNode r2,
-            Map<String, JsonNode> buckets, Map<String, JsonNode> databases) {
+    private static void addCoreResources(List<ResourceUsage> out, JsonNode workers, JsonNode d1, JsonNode r2) {
         if (workers != null) for (JsonNode row : workers) out.add(new ResourceUsage("Workers",
                 row.path("dimensions").path("scriptName").asText(""), number(row.path("sum").path("requests")),
                 scale(number(row.path("sum").path("cpuTimeUs")), .001), null, null, null, number(row.path("sum").path("errors"))));
-        Set<String> usedDatabases = new HashSet<>();
         if (d1 != null) for (JsonNode row : d1) {
-            String id = row.path("dimensions").path("databaseId").asText("");
-            usedDatabases.add(id);
-            out.add(new ResourceUsage("D1", id, null, null, number(row.path("sum").path("rowsRead")),
-                    number(row.path("sum").path("rowsWritten")), databases == null || !databases.containsKey(id) ? null
-                            : number(databases.get(id).path("max").path("databaseSizeBytes")), null));
-        }
-        if (databases != null) for (var entry : databases.entrySet()) {
-            if (!usedDatabases.contains(entry.getKey())) out.add(new ResourceUsage("D1", entry.getKey(),
-                    null, null, null, null, number(entry.getValue().path("max").path("databaseSizeBytes")), null));
+            out.add(new ResourceUsage("D1", row.path("dimensions").path("databaseId").asText(""), null, null,
+                    number(row.path("sum").path("rowsRead")), number(row.path("sum").path("rowsWritten")), null, null));
         }
         Map<String, Double> bucketRequests = new TreeMap<>();
         if (r2 != null) for (JsonNode row : r2) {
@@ -297,6 +354,27 @@ public class CloudflareUsageService {
             Double count = number(row.path("sum").path("requests"));
             if (count != null) bucketRequests.merge((name.isBlank() ? "계정 공통 작업" : name) + " · " + storage, count, Double::sum);
         }
+        bucketRequests.forEach((name, count) -> out.add(new ResourceUsage("R2", name, count, null, null, null, null, null)));
+    }
+
+    private static List<ResourceUsage> withStorage(List<ResourceUsage> core, Map<String, JsonNode> buckets,
+            Map<String, JsonNode> databases) {
+        List<ResourceUsage> out = new ArrayList<>();
+        Map<String, Double> bucketRequests = new TreeMap<>();
+        Set<String> usedDatabases = new HashSet<>();
+        for (var resource : core) {
+            if ("R2".equals(resource.service())) {
+                bucketRequests.put(resource.name(), resource.requests());
+            } else if ("D1".equals(resource.service()) && databases != null && databases.containsKey(resource.name())) {
+                usedDatabases.add(resource.name());
+                out.add(new ResourceUsage("D1", resource.name(), null, null, resource.rowsRead(), resource.rowsWritten(),
+                        number(databases.get(resource.name()).path("max").path("databaseSizeBytes")), null));
+            } else out.add(resource);
+        }
+        if (databases != null) for (var entry : databases.entrySet()) {
+            if (!usedDatabases.contains(entry.getKey())) out.add(new ResourceUsage("D1", entry.getKey(),
+                    null, null, null, null, number(entry.getValue().path("max").path("databaseSizeBytes")), null));
+        }
         if (buckets != null) for (JsonNode row : buckets.values()) {
             String storage = row.path("dimensions").path("storageClass").asText("");
             String name = row.path("dimensions").path("bucketName").asText("") + " · " + storage;
@@ -304,6 +382,7 @@ public class CloudflareUsageService {
             out.add(new ResourceUsage("R2", name, bucketRequests.remove(name), null, null, null, a == null || b == null ? null : a + b, null));
         }
         bucketRequests.forEach((name, count) -> out.add(new ResourceUsage("R2", name, count, null, null, null, null, null)));
+        return List.copyOf(out);
     }
     private UsageMetric legacy(List<CostMetric> metrics, String id, long included, String unit) {
         Double used = metrics.stream().filter(m -> m.id().equals(id)).findFirst().orElseThrow().used();
@@ -318,6 +397,13 @@ public class CloudflareUsageService {
         return new UsagePeriod(start.atStartOfDay().toInstant(ZoneOffset.UTC),
                 next.atDay(Math.min(billingCycleDay, next.lengthOfMonth())).atStartOfDay().toInstant(ZoneOffset.UTC));
     }
-    private record CacheEntry(CloudflareUsageResponse response, Instant expiresAt) { }
+    private record Core(List<CostMetric> metrics, List<ResourceUsage> resources, List<OperationUsage> operations) { }
+    private record CacheEntry(UsagePeriod period, Instant expiresAt, Core core, HomeUsage home,
+            CloudflareUsageResponse detail, List<CostMetric> previousMetrics, Instant lastSuccess) {
+        boolean covers(boolean homeOnly, Instant now) {
+            return (homeOnly || detail != null) && now.isBefore(expiresAt)
+                    && !now.isBefore(period.start()) && now.isBefore(period.end());
+        }
+    }
     private record UsagePeriod(Instant start, Instant end) { }
 }

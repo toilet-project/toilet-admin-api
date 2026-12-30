@@ -1,9 +1,14 @@
 package com.example.toiletadmin.apiusage;
 
 import static com.example.toiletadmin.apiusage.UsageModels.*;
+import com.example.toiletadmin.monitoring.UsageTimings;
 import java.math.BigDecimal;
 import java.time.*;
 import java.util.*;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executors;
+import java.util.concurrent.locks.ReentrantLock;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
@@ -14,7 +19,8 @@ public class ApiUsageService {
     private final GoogleUsageClient google;
     private final NaverUsageClient naver;
     private final Clock clock;
-    private final Map<String, Snapshot> lastGood = new HashMap<>();
+    private final Map<String, Snapshot> lastGood = new ConcurrentHashMap<>();
+    private final ReentrantLock refreshLock = new ReentrantLock();
     private Report cached;
 
     @Autowired
@@ -24,13 +30,29 @@ public class ApiUsageService {
     ApiUsageService(UsageCatalog catalog, UsageSnapshotReader snapshots, GoogleUsageClient google, NaverUsageClient naver, Clock clock) {
         this.catalog = catalog; this.snapshots = snapshots; this.google = google; this.naver=naver; this.clock = clock;
     }
-    public synchronized Report report() {
-        Instant now = clock.instant();
-        if (cached != null && now.isBefore(cached.checkedAt().plusSeconds(300))) return cached;
-        var services = new ArrayList<ServiceUsage>();
-        for (var service : catalog.get().services()) services.add(read(service, now));
-        cached = new Report(now, catalog.get().verifiedAt(), services);
-        return cached;
+    public Report report() {
+        refreshLock.lock();
+        try {
+            Instant now = clock.instant();
+            // Seoul and Pacific billing months roll over at different instants.
+            boolean hit = cached != null && !now.isBefore(cached.checkedAt())
+                    && now.isBefore(cached.checkedAt().plusSeconds(300))
+                    && cached.services().stream().allMatch(s -> now.isBefore(s.periodEnd()));
+            UsageTimings.cache("api", "report", hit);
+            if (hit) return cached;
+
+            var definitions = catalog.get();
+            try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+                // One task per fixed catalog entry. Submit all before joining in display order.
+                var pending = definitions.services().stream().map(service -> CompletableFuture.supplyAsync(
+                        () -> UsageTimings.measure("api", service.id(), () -> read(service, now)), executor)).toList();
+                var services = pending.stream().map(CompletableFuture::join).toList();
+                cached = new Report(now, definitions.verifiedAt(), services);
+                return cached;
+            }
+        } finally {
+            refreshLock.unlock();
+        }
     }
     private ServiceUsage read(UsageModels.Service service, Instant now) {
         var month = YearMonth.from(now.atZone(ZoneId.of(service.timeZone())));

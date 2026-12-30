@@ -58,7 +58,8 @@ public final class AnalyticsPreviewServer {
             var botData=json.readTree(Files.readString(botFile));
             Clock botClock=Clock.fixed(Instant.parse(botData.path("generatedAt").asText()),ZoneOffset.UTC);
             bots=new OriginBotService("memory-only",botClock) {
-                @Override protected tools.jackson.databind.JsonNode loadExport(){return botData;}
+                private final Snapshot preview = validate(botData);
+                @Override Snapshot currentSnapshot(){return preview;}
                 @Override public Report report(String range,String from,String to) {
                     Report result=super.report(range,from,to);
                     return new Report(result.status(),"실제 미니 PC 접근 로그의 읽기 전용 복사본입니다. 실시간 수집이 아니며 Cloudflare 차단 요청은 포함하지 않습니다.",

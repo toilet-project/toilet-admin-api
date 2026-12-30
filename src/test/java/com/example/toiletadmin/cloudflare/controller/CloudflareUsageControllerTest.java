@@ -2,6 +2,7 @@ package com.example.toiletadmin.cloudflare.controller;
 
 import static org.mockito.BDDMockito.given;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -25,6 +26,21 @@ class CloudflareUsageControllerTest {
     private CloudflareUsageService cloudflareUsageService;
 
     @Test
+    void homeViewDoesNotLoadOrReturnTheAccountBill() throws Exception {
+        Instant now = Instant.parse("2026-09-14T00:00:00Z");
+        given(cloudflareUsageService.getHomeUsage()).willReturn(new CloudflareUsageResponse.HomeUsage(
+                true, "Workers Paid", now, now, now, now, "OK",
+                java.util.List.of(new CloudflareUsageResponse.HomeMetric("r2-a","R2 Class A", 11d, 100d, "OK"))));
+        mockMvc.perform(get("/api/admin/v1/cloudflare/usage").param("view","home"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control","no-store"))
+                .andExpect(jsonPath("$.metrics[0].used").value(11))
+                .andExpect(jsonPath("$.costSummary").doesNotExist())
+                .andExpect(jsonPath("$.resources").doesNotExist());
+        org.mockito.Mockito.verify(cloudflareUsageService, org.mockito.Mockito.never()).getUsage();
+    }
+
+    @Test
     void returnsUsageMetricsWithoutExposingCredentials() throws Exception {
         Instant checkedAt = Instant.parse("2026-09-13T01:30:00Z");
         given(cloudflareUsageService.getUsage()).willReturn(new CloudflareUsageResponse(
@@ -39,6 +55,7 @@ class CloudflareUsageControllerTest {
 
         mockMvc.perform(get("/api/admin/v1/cloudflare/usage"))
                 .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control","no-store"))
                 .andExpect(jsonPath("$.available").value(true))
                 .andExpect(jsonPath("$.planLabel").value("Workers Paid"))
                 .andExpect(jsonPath("$.lastSuccessfulAt").value("2026-09-13T01:30:00Z"))

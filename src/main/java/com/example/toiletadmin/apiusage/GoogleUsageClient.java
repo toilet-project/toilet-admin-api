@@ -1,6 +1,8 @@
 package com.example.toiletadmin.apiusage;
 
 import static com.example.toiletadmin.apiusage.UsageModels.*;
+import com.example.toiletadmin.apiusage.GoogleUsageFailure.Reason;
+import java.io.IOException;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.net.http.*;
@@ -72,7 +74,15 @@ public class GoogleUsageClient {
         for (var metric : service.metrics()) {
             String filter = filters.getOrDefault(metric.id(), "");
             if (filter.isBlank()) continue;
-            Long total = query(selectedProject, filter, start, asOf);
+            Long total;
+            try {
+                total = query(selectedProject, filter, start, asOf);
+            } catch (GoogleUsageFailure failure) {
+                throw failure;
+            } catch (Exception failure) {
+                if (failure instanceof InterruptedException) Thread.currentThread().interrupt();
+                throw new GoogleUsageFailure(Reason.UPSTREAM);
+            }
             if (total != null) counters.put(metric.id(), new Counter(total, null));
         }
         if (counters.isEmpty()) throw new NoUsageData();
@@ -130,7 +140,8 @@ public class GoogleUsageClient {
             synchronized (this) {
                 if (tokenRequest == shared) tokenRequest = null;
             }
-            throw failure;
+            if (failure.getCause() instanceof GoogleUsageFailure classified) throw classified;
+            throw new GoogleUsageFailure(Reason.AUTH);
         }
     }
     private String fetchToken() throws Exception {
@@ -162,14 +173,28 @@ public class GoogleUsageClient {
                         + "&assertion=" + encode(assertion))).build();
         JsonNode response = send(request);
         String token = response.path("access_token").asText();
-        if (token.isBlank()) throw new IllegalStateException("OAuth unavailable");
+        if (token.isBlank()) throw new GoogleUsageFailure(Reason.AUTH);
         tokenExpires = now.plusSeconds(Math.max(1, response.path("expires_in").asLong(3600) - 120));
         return token;
     }
     private JsonNode send(HttpRequest request) throws Exception {
-        var response = http.send(request, HttpResponse.BodyHandlers.ofString());
-        if (response.statusCode() != 200) throw new IllegalStateException("Google read failed");
-        if (response.body().length() > 4_000_000) throw new IllegalStateException("Response too large");
+        HttpResponse<String> response;
+        try {
+            response = http.send(request, HttpResponse.BodyHandlers.ofString());
+        } catch (IOException | InterruptedException failure) {
+            if (failure instanceof InterruptedException) Thread.currentThread().interrupt();
+            throw new GoogleUsageFailure(Reason.UPSTREAM);
+        }
+        int status = response.statusCode();
+        if (status != 200) {
+            JsonNode error = null;
+            if (response.body().length() <= 65_536) {
+                try { error = mapper.readTree(response.body()).path("error"); }
+                catch (RuntimeException ignored) { /* Non-JSON errors use only HTTP status. */ }
+            }
+            throw new GoogleUsageFailure(GoogleUsageFailure.classify(status, error, request.uri().getHost().equals("oauth2.googleapis.com")));
+        }
+        if (response.body().length() > 4_000_000) throw new GoogleUsageFailure(Reason.UPSTREAM);
         return mapper.readTree(response.body());
     }
     private static String encode(String value) { return URLEncoder.encode(value, StandardCharsets.UTF_8); }

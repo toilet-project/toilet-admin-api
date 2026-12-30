@@ -31,6 +31,11 @@ const ready = page => page.waitForFunction(() => document.querySelector('#analyt
     assert.equal(await toggle.getAttribute('aria-checked'),'false');
     await toggle.focus();await page.keyboard.press('Space');await ready(page);
     assert.equal(await toggle.getAttribute('aria-checked'),'true');
+    const filters = page.getByRole('button',{name:'상세 필터',exact:true});
+    assert.equal(await filters.getAttribute('aria-expanded'),'false');
+    const openFilters = async () => {
+      if (await filters.getAttribute('aria-expanded')==='false') await filters.click();
+    };
     const view = async tab => { await page.locator(`.analytics-tabs [data-tab="${tab}"]`).click(); await ready(page); };
     const screenshot = async name => { if (screenshotDir) { fs.mkdirSync(screenshotDir, { recursive: true }); await page.screenshot({ path: path.join(screenshotDir, name + '.png'), fullPage: true }); } };
     const tooltip = page.locator('#analytics-chart-tooltip');
@@ -54,10 +59,31 @@ const ready = page => page.waitForFunction(() => document.querySelector('#analyt
     assert.match(await tooltip.innerText(), /첫 유입 세션/);
     await page.locator('#analytics-lower-metric').selectOption('views');
     await screenshot('analytics-overview-desktop');
+    assert.equal(await page.locator('#analytics-refresh').isVisible(),false);
+    for (const [width,height] of [[1280,720],[1366,768],[1920,1080],[2560,1215],[1720,1120]]) {
+      await page.setViewportSize({width,height});
+      await page.waitForFunction(()=>!document.querySelector('.analytics-loading-grid'));
+      await page.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+      const overview=page.locator('.analytics-main-grid');
+      const left=await overview.locator(':scope > .analytics-panel').boundingBox();
+      const right=await overview.locator('.analytics-overview-side .analytics-panel').last().boundingBox();
+      const gap=Math.round(Math.abs((left.y+left.height)-(right.y+right.height)));
+      // The local test server adds its own notice above the application.
+      const overflow=await page.evaluate(()=>document.documentElement.scrollHeight-innerHeight-document.querySelector('.admin-frame').getBoundingClientRect().top-scrollY);
+      console.log('Overview',width,height,'bottom difference',gap,'page excess',overflow);
+      assert(gap<=1, 'bottoms of the overview panels should line up');
+      assert(overflow<=2, 'overview should fit the default viewport');
+      await page.waitForFunction(()=>[...document.querySelectorAll('.analytics-single-chart svg')].every(
+        svg=>svg.querySelector('[data-dot]') && Math.abs(svg.viewBox.baseVal.width-svg.clientWidth)<2
+      ));
+      if(width===1366) await screenshot('analytics-overview-laptop');
+    }
     await view('acquisition');
     assert.equal(api.entryClues.available,true);
+    await page.locator('[data-dimension="clues"]').click();
     const clueTable=page.locator('[data-table="clues"]');
-    assert.match(await clueTable.innerText(),/세션별 접속 단서 분류/);
+    assert.match(await clueTable.innerText(),/접속 내역/);
+    assert.match(await clueTable.innerText(),/접속 단서/);
     assert.equal(api.entryClues.review.totalSessions,api.current.sessions);
     assert(api.entryClues.review.rows.length>0);
     await clueTable.locator('[data-search]').fill('not-a-browser');
@@ -79,12 +105,14 @@ const ready = page => page.waitForFunction(() => document.querySelector('#analyt
     assert(clueCsv.includes('세션 관찰 분류'));
     assert(clueCsv.includes(selectedClue.browser));
     assert(!clueCsv.includes('session_hash')&&!clueCsv.includes('visitor_hash'));
-    await page.locator('#analytics-reset').click();await ready(page);
+    await openFilters(); await page.locator('#analytics-reset').click();await ready(page);
+    await page.locator('[data-dimension="sources"]').click();
     const sourceTable = page.locator('[data-table="source"]');
     assert.match(await sourceTable.innerText(), /직접 접속·확인 불가/);
     const appKey='unattributed:KAKAOTALK', appLabel='카카오톡 앱 · 출처 미확인';
     for (const type of ['source','channel']) {
-      const appTable=page.locator(`[data-table="${type}"]`);
+      await page.locator('.traffic-picker').selectOption(type==='source' ? 'sources' : type);
+      const appTable=page.locator(`.analytics-detail-table[data-table="${type}"]`);
       assert.equal(await appTable.getByRole('button',{name:appLabel,exact:true}).count(),1);
       await appTable.locator('[data-search]').fill('카카오톡');
       assert.equal(await appTable.locator('tbody tr').count(),1);
@@ -100,25 +128,27 @@ const ready = page => page.waitForFunction(() => document.querySelector('#analyt
       const appDownload=page.waitForEvent('download'); await page.locator('#analytics-export').click();
       const appCsv=fs.readFileSync(await (await appDownload).path(),'utf8');
       assert(appCsv.includes(`"${appLabel}","${appKey}"`),'CSV pairs the readable label with its stable filter key');
-      await page.locator('#analytics-reset').click(); await ready(page);
+      await openFilters(); await page.locator('#analytics-reset').click(); await ready(page);
     }
+    await page.locator('.traffic-picker').selectOption('sources');
     await screenshot('analytics-acquisition-context-desktop');
     const sourceResponse = page.waitForResponse(r => r.url().includes(endpoint) && new URL(r.url()).searchParams.get('source') === 'naver');
     await sourceTable.getByRole('button', { name: 'Naver', exact: true }).click();
     const filtered = await (await sourceResponse).json(); await ready(page);
     assert.equal(filtered.filters.source, 'naver'); assert(filtered.current.views < api.current.views);
     assert.equal(await page.locator('#filter-source').inputValue(), 'naver');
-    await page.locator('#filter-device').selectOption('mobile'); await ready(page);
+    await openFilters(); await page.locator('#filter-device').selectOption('mobile'); await ready(page);
     await view('content');
     const detail = page.locator('[data-table="page"] [data-value="/toilet/:id"]');
     await detail.click(); await ready(page);
     assert.equal(await page.locator('#analytics-filter-chips button').count(), 3);
     await screenshot('analytics-content-filtered');
-    await page.locator('#analytics-reset').click(); await ready(page);
+    await openFilters(); await page.locator('#analytics-reset').click(); await ready(page);
     await view('behavior');
     assert.equal(await page.locator('.analytics-flow').count(), 3);
     await screenshot('analytics-behavior');
     await view('audience');
+    await page.locator('[data-dimension="city"]').click();
     const cities = page.locator('[data-table="city"]');
     assert.equal(await cities.locator('tbody tr').count(), 15);
     await cities.getByRole('button', { name: '다음', exact: true }).click();
@@ -131,7 +161,10 @@ const ready = page => page.waitForFunction(() => document.querySelector('#analyt
     const csv = fs.readFileSync(await download.path(), 'utf8');
     assert(csv.includes('검증 도시 21')); assert(csv.includes('일별 방문자 합계'));
     assert(csv.includes('봇 제외'));assert(csv.includes('봇 분류 기준'));
-    await view('quality'); await screenshot('analytics-quality');
+    await page.locator('#analytics-collection summary').click();
+    await page.locator('#analytics-collection-report').waitFor();
+    await screenshot('analytics-collection');
+    await page.keyboard.press('Escape');
     await view('bots');
     await page.getByText('미니 PC 봇 접근 수집기가 아직 연결되지 않았습니다. 0건을 뜻하지 않습니다.').waitFor();
     assert.equal(await page.locator('#analytics-kpis').isVisible(), false);
@@ -147,14 +180,16 @@ const ready = page => page.waitForFunction(() => document.querySelector('#analyt
         {day:botDay,hour:botAt,bot:'Naver Yeti',verification:'declared',path:'sitemap',status:4,count:23,first:botAt,last:botAt},
         {day:botDay,hour:botAt,bot:'Bingbot',verification:'unmatched',path:'other',status:2,count:2,first:botAt,last:botAt}
       ]}}));
-    await page.locator('#analytics-refresh').click();
+    await page.locator('.admin-topbar .admin-refresh').click();
     await page.locator('#origin-bot-name').waitFor();
     assert.match(await page.locator('#analytics-view').innerText(), /공식 IP 확인/);
     assert.match(await page.locator('#analytics-view').innerText(), /부분 기록/);
     await screenshot('analytics-origin-bots-synthetic');
     await page.locator('#origin-bot-name').selectOption('Naver Yeti');
     assert.equal(await page.locator('[data-origin-bot]').count(),1);
-    assert.match(await page.locator('#analytics-view table').first().innerText(),/이름만 확인/);
+    const botRow = page.locator('#analytics-view tr').filter({has:page.locator('[data-origin-bot="Naver Yeti"]')});
+    await botRow.waitFor({state:'visible'});
+    assert.match(await botRow.innerText(),/이름만 확인/);
     await page.locator('#origin-bot-check').selectOption('verified');
     assert.equal(await page.locator('[data-origin-bot]').count(),0);
     await context.unroute('**/api/admin/v1/service-analytics/origin-bots?*');
@@ -168,17 +203,17 @@ const ready = page => page.waitForFunction(() => document.querySelector('#analyt
     assert.equal(await page.locator('[data-range="7d"]').getAttribute('aria-pressed'), 'true');
     // A failed filter must keep both the previous data and its matching controls.
     await page.route('**/service-analytics/explore?**', route => route.fulfill({ status: 503, json: {} }));
-    await page.locator('#filter-device').selectOption('tablet');
+    await openFilters(); await page.locator('#filter-device').selectOption('tablet');
     await page.locator('#analytics-error:not([hidden])').waitFor(); await ready(page);
     assert.equal(await page.locator('#filter-device').inputValue(), '');
     await toggle.click();await ready(page);
     assert.equal(await toggle.getAttribute('aria-checked'),'true','failed query rolls bot mode back with matching result');
     await page.unroute('**/service-analytics/explore?**');
-    await page.locator('#analytics-refresh').click(); await ready(page);
+    await page.locator('.admin-topbar .admin-refresh').click(); await ready(page);
     // Empty filtered results are not errors, and controls remain usable.
-    await page.locator('#filter-device').selectOption('tablet'); await ready(page);
+    await openFilters(); await page.locator('#filter-device').selectOption('tablet'); await ready(page);
     await view('acquisition'); assert.match(await page.locator('#analytics-view').innerText(), /조건에 해당하는 기록이 없습니다/);
-    await page.locator('#analytics-reset').click(); await ready(page);
+    await openFilters(); await page.locator('#analytics-reset').click(); await ready(page);
     // Future hours remain blank, not fake zero activity.
     await view('overview'); await page.locator('[data-range="today"]').click(); await ready(page);
     const today = await (await context.request.get(origin + endpoint + '?range=today')).json();
@@ -186,7 +221,7 @@ const ready = page => page.waitForFunction(() => document.querySelector('#analyt
     await screenshot('analytics-today');
     for (const width of [1280, 768, 390]) {
       await page.setViewportSize({ width, height: 960 });
-      for (const tab of ['overview', 'acquisition', 'content', 'behavior', 'audience', 'quality']) {
+      for (const tab of ['overview', 'acquisition', 'content', 'behavior', 'audience']) {
         await view(tab);
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1), false, `overflow ${width} ${tab}`);
         if (tab === 'acquisition' && width === 390) await screenshot('analytics-acquisition-context-mobile');

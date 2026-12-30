@@ -206,8 +206,12 @@
     return li
   }
 
+  const listSize = globalThis.AdminLoading?.rows(80, 305, 10) ?? 10
   async function load(page, notice = '') {
-    const data = await request(publicPreview ? '' : '?page=' + page + '&size=10')
+    if (active) return
+    globalThis.AdminLoading?.start(list, listSize)
+    const data = await request(publicPreview ? '' : '?page=' + page + '&size=' + listSize)
+    globalThis.AdminLoading?.finish(list)
     if (!data) return
     if (publicPreview) {
       el('total').textContent = data.length + '건'

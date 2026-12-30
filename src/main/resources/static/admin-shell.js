@@ -1,3 +1,37 @@
+// Reserve the same rows on first paint. A refresh keeps its last good result in place.
+globalThis.AdminLoading = (() => {
+  function rows(rowHeight, reserved, max = 20) {
+    // Freeze the page size for this visit so a resize never skips records between pages.
+    const height = window.innerHeight || 900
+    return Math.max(4, Math.min(max, Math.floor((height - reserved) / rowHeight)))
+  }
+  function start(target, count = 5, cols = 0) {
+    if (!target) return
+    target.setAttribute('aria-busy', 'true')
+    if (target.childElementCount) return
+    const fragment = document.createDocumentFragment()
+    for (let i = 0; i < count; i++) {
+      const row = document.createElement(cols ? 'tr' : target.tagName === 'UL' ? 'li' : 'div')
+      row.className = 'admin-loading-row'
+      row.setAttribute('aria-hidden', 'true')
+      for (let j = 0; j < (cols || 2); j++) {
+        const slot = cols ? row.insertCell() : row
+        const line = document.createElement('span')
+        line.className = 'admin-skeleton'
+        slot.append(line)
+      }
+      fragment.append(row)
+    }
+    target.append(fragment)
+  }
+  function finish(target) {
+    if (!target) return
+    target.removeAttribute('aria-busy')
+    target.querySelectorAll(':scope > .admin-loading-row').forEach(node => node.remove())
+  }
+  return Object.freeze({ start, finish, rows })
+})();
+
 (() => {
   const main = document.querySelector('main[data-admin-page]')
   if (!main || main.closest('.admin-frame')) return
@@ -37,14 +71,14 @@
         <div class="admin-nav-group">${nav('home','/','운영 홈','dashboard')}</div>
         <div class="admin-nav-group"><p>데이터 관리</p>${nav('reports','/reports.html','제보 검토','inbox')}${nav('toilets','/toilets.html','화장실 데이터','map')}${nav('public-data-changes','/public-data-changes.html','공공데이터 변경 검토','compare')}${nav('opening-hours','/opening-hours.html','개방시간 검토','clock')}${nav('quality','/data-quality.html','중복 좌표 품질 관리','scan')}${nav('regions','/regions.html','행정구역 검토','map')}</div>
         <div class="admin-nav-group"><p>서비스 운영</p>${nav('operations','/operations.html','수집·서비스 상태','activity')}${nav('analytics','/service-analytics.html','서비스 이용 분석','chart')}${nav('announcements','/announcements.html','공지사항','megaphone')}${nav('members','/members.html','회원 관리','users')}${nav('permissions','/permissions.html','권한 관리','shield')}${nav('history','/batch-syncs.html','배치 실행 이력','history')}</div>
-        <div class="admin-nav-group"><p>워크스페이스</p>${nav('features','/features.html','전체 기능','grid')}${nav('cloudflare','/cloudflare.html','Cloudflare','cloud')}${nav('api-usage','/api-usage.html','API 사용량','chart')}${nav('notifications','/notifications.html','알림 센터','bell','기초')}</div>
+        <div class="admin-nav-group"><p>워크스페이스</p>${nav('features','/features.html','전체 기능','grid')}${nav('cloudflare','/cloudflare.html','Cloudflare','cloud')}${nav('api-usage','/api-usage.html','API 사용량','chart')}${nav('notifications','/notifications.html','알림 센터','bell','준비 중')}</div>
       </nav>
       <div class="admin-sidebar-footer"><span class="admin-avatar">운</span><span><strong>관리자</strong><small>운영 워크스페이스</small></span></div>
     </aside>
     <div class="admin-workspace">
       <header class="admin-topbar">
         <div class="admin-breadcrumb"><span>워크스페이스</span><i>/</i><strong>${title}</strong></div>
-        <div class="admin-topbar-actions"><div class="admin-search-wrap"><label class="admin-search">${icon('search')}<input type="search" placeholder="메뉴·기능 검색" aria-label="관리자 메뉴 검색" autocomplete="off" /></label><div class="admin-search-results" hidden></div></div><a class="admin-notification" href="/notifications.html" aria-label="알림 센터">${icon('bell')}<i></i></a><button id="refresh" class="admin-refresh" type="button">${icon('refresh')}새로고침</button></div>
+        <div class="admin-topbar-actions"><div class="admin-search-wrap"><label class="admin-search">${icon('search')}<input type="search" placeholder="메뉴·기능 검색" aria-label="관리자 메뉴 검색" autocomplete="off" /></label><div class="admin-search-results" hidden></div></div><a class="admin-notification" href="/notifications.html" aria-label="알림 센터">${icon('bell')}</a><button id="refresh" class="admin-refresh" type="button">${icon('refresh')}새로고침</button></div>
       </header>
     </div>`
 
@@ -78,19 +112,29 @@
   let main = document.querySelector('main[data-admin-page]')
   if (!frame || !main || window.AdminNavigation) return
   frame.dataset.adminNavigation = 'initializing'
+  const bar = frame.querySelector('.admin-topbar')
+  if (bar && typeof ResizeObserver !== 'undefined') {
+    new ResizeObserver(() => {
+      if (bar.offsetHeight) frame.style.setProperty('--admin-bar-height', bar.offsetHeight + 'px')
+    }).observe(bar)
+  }
 
   const pageCache = new Map()
-  const pageStyleNames = new Set(['home.css', 'regions.css', 'quality-review-shell.css', 'public-data-changes.css', 'service-analytics.css', 'toilets.css', 'opening-hours.css'])
+  const sharedStyles = new Set(['admin-auth.css', 'dashboard.css', 'admin-shell.css', 'admin-session.css', 'brand.css', 'admin-responsive.css'])
+  const routeStyles = new Map()
   const rootRoute = String.fromCharCode(47)
   const routeNames = new Set([rootRoute, '/toilets', '/reports', '/public-data-changes', '/opening-hours', '/data-quality', '/regions', '/operations', '/service-analytics', '/members', '/permissions', '/batch-syncs', '/features', '/cloudflare', '/notifications'])
   let navigationSequence = 0
+  let mounting = null
+  let pendingHref = null
+  let renderedHref = location.href
+  // Page scripts may adjust their tab or filter URL with replaceState.
+  const rememberLocation = () => { renderedHref = location.href }
+  document.addEventListener('click', () => queueMicrotask(rememberLocation))
+  document.addEventListener('change', () => queueMicrotask(rememberLocation))
   routeNames.add('/duplicate-names')
   routeNames.add('/api-usage')
   routeNames.add('/announcements')
-  pageStyleNames.add('announcements.css')
-  pageStyleNames.add('api-usage.css')
-  pageStyleNames.add('duplicate-names.css')
-  pageStyleNames.add('members.css')
 
   const normalizedRoute = (pathname) => {
     const withoutPreview = pathname.replace(/^\/preview(?=\/|$)/, '') || rootRoute
@@ -101,6 +145,13 @@
   const isInternalRoute = (url) => url.origin === window.location.origin && routeNames.has(normalizedRoute(url.pathname))
   const routeKey = (url) => `${url.origin}${url.pathname}`
   const assetName = (pathname) => pathname.slice(pathname.lastIndexOf(rootRoute) + 1)
+
+  const routeError = document.createElement('div')
+  routeError.className = 'admin-route-error'
+  routeError.setAttribute('role', 'alert')
+  routeError.hidden = true
+  bar.append(routeError)
+  let errorTimer
 
   const ensureIconAliases = () => {
     const sprite = frame.querySelector('.admin-icon-sprite')
@@ -138,40 +189,63 @@
     return pageCache.get(key)
   }
 
-  const styleUrl = (link, baseUrl) => new URL(link.getAttribute('href'), baseUrl)
+  // Keep a single sheet per route asset. Staging must not restyle the current page,
+  // even when a slow previous navigation finishes after a newer click.
+  const pageStyles = (doc, baseUrl) => [...doc.querySelectorAll('link[rel="stylesheet"][href]')]
+    .map(link => ({ link, url: new URL(link.getAttribute('href'), baseUrl) }))
+    .filter(({url}) => url.origin === location.origin && !sharedStyles.has(assetName(url.pathname)))
+
   const loadRouteStyles = async (nextDocument, destination) => {
-    const requested = [...nextDocument.querySelectorAll('link[rel="stylesheet"][href]')]
-      .map(link => styleUrl(link, destination))
-    const requiredPageStyles = new Set(requested.filter(url => pageStyleNames.has(assetName(url.pathname))).map(url => url.pathname))
-    const loading = requested.map(url => {
-      const exists = [...document.querySelectorAll('link[rel="stylesheet"][href]')].some(link => new URL(link.href).pathname === url.pathname)
-      if (exists) return Promise.resolve()
-      return new Promise((resolve, reject) => {
-        const link = document.createElement('link')
-        link.rel = 'stylesheet'
-        link.href = url.href
-        if (pageStyleNames.has(assetName(url.pathname))) link.dataset.adminRouteStyle = 'true'
+    const required = new Set(pageStyles(nextDocument, destination).map(({url}) => url.href))
+    await Promise.all([...required].map(href => {
+      if (routeStyles.has(href)) return routeStyles.get(href).ready
+      const link = document.createElement('link')
+      link.rel = 'stylesheet'
+      link.media = 'not all'
+      link.href = href
+      const ready = new Promise((resolve, reject) => {
         link.onload = resolve
-        link.onerror = () => reject(new Error(`${url.pathname} 스타일을 불러오지 못했습니다.`))
-        // Keep the responsive overrides last throughout navigation, including
-        // while the next page's scripts are still loading.
-        document.head.insertBefore(link, document.querySelector('link[href*="admin-responsive.css"]'))
+        link.onerror = () => {
+          routeStyles.delete(href)
+          link.remove()
+          reject(new Error('화면 스타일을 불러오지 못했습니다.'))
+        }
       })
-    })
-    await Promise.all(loading)
-    return () => document.querySelectorAll('link[data-admin-route-style]').forEach((link) => {
-      if (!requiredPageStyles.has(new URL(link.href).pathname)) link.remove()
+      routeStyles.set(href, {link, ready})
+      document.head.insertBefore(link, document.querySelector('link[href*="admin-responsive.css"]'))
+      return ready
+    }))
+    return () => routeStyles.forEach(({link}, href) => {
+      link.media = required.has(href) ? 'all' : 'not all'
     })
   }
 
-  const pageScripts = (nextDocument, destination) => [...nextDocument.querySelectorAll('script[src]')]
+  // Only explicitly marked page modules may run on navigation. CDN-injected
+  // analytics and the shared shell belong to the initial document only.
+  const pageScripts = (nextDocument, destination) => [...nextDocument.querySelectorAll('script[data-admin-route][src]')]
     .map(script => new URL(script.getAttribute('src'), destination))
-    .filter(url => !['admin-auth.js', 'admin-shell.js', 'admin-session.js', 'admin-responsive.js', 'responsive-bridge.js', 'admin-preview-runtime.js'].includes(assetName(url.pathname)))
+    .filter(url => url.origin === location.origin)
 
-  const executePageScripts = async (nextDocument, destination, sequence) => {
-    for (const original of pageScripts(nextDocument, destination)) {
-      const url = new URL(original)
-      url.searchParams.set('adminRoute', String(sequence))
+  // Fragments give each visit a fresh module scope without changing the HTTP cache key.
+  // Preload dependencies in parallel with the styles; preserve their execution order.
+  const preparePageScripts = (doc, destination, sequence) => pageScripts(doc, destination).map(url => {
+    url.hash = 'visit-' + sequence
+    const link = document.createElement('link')
+    link.rel = 'modulepreload'
+    link.href = url.href
+    return link
+  })
+
+  const preloadScript = link => new Promise((resolve, reject) => {
+    if (!link.relList.supports('modulepreload')) { resolve(); return }
+    link.onload = resolve
+    link.onerror = () => reject(new Error('화면 기능을 불러오지 못했습니다.'))
+    document.head.append(link)
+  })
+
+  const executePageScripts = async links => {
+    for (const link of links) {
+      const url = new URL(link.href)
       await new Promise((resolve, reject) => {
         const script = document.createElement('script')
         script.type = 'module'
@@ -203,42 +277,89 @@
       void window.AdminHomeRefresh()
       return
     }
-    const pageRefresh = main.querySelector('button[id$="-refresh"], button[data-hm="refresh"]')
+    const pageRefresh = main.querySelector('[data-responsive-refresh], .members-tab-bar #members-refresh, [role="tabpanel"]:not(.admin-panel-inactive, [hidden]) button[id$="-refresh"]')
+      || main.querySelector('button[id$="-refresh"], button[data-hm="refresh"]')
     if (pageRefresh) {
       if (!pageRefresh.disabled) pageRefresh.click()
       return
     }
-    window.location.reload()
+    if (document.dispatchEvent(new CustomEvent('admin:will-route-change', { cancelable: true }))) window.location.reload()
   })
 
   const go = async (value, options = {}) => {
     const destination = routeUrl(value)
     if (!isInternalRoute(destination)) { window.location.assign(destination.href); return }
-    if (!options.fromHistory && destination.href === window.location.href) return
+    // Do not interrupt a page midway through binding its ordered dependencies.
+    if (mounting) {
+      try { await mounting } catch { return } // The active visit owns its error recovery.
+    }
+    if (window.AdminAuth.getState().status !== 'authenticated') return
+    if (!options.fromHistory && (destination.href === location.href || (options.menu &&
+        !destination.search && !destination.hash && normalizedRoute(destination.pathname) === normalizedRoute(location.pathname)))) {
+      if (pendingHref) {
+        ++navigationSequence
+        pendingHref = null
+        main.inert = false
+        frame.removeAttribute('aria-busy')
+      }
+      return
+    }
+    if (!options.fromHistory && destination.href === pendingHref) return
+    const allowed = document.dispatchEvent(new CustomEvent('admin:will-route-change', {
+      cancelable: true, detail: { url: destination.href }
+    }))
+    if (!allowed) {
+      if (options.fromHistory) history.pushState({adminRoute:true}, '', renderedHref)
+      return
+    }
     const sequence = ++navigationSequence
+    let preloads = []
+    let committed = false
+    pendingHref = destination.href
+    routeError.hidden = true
+    // Keep the old content visible without allowing edits after the leave guard.
+    main.inert = true
     frame.setAttribute('aria-busy', 'true')
     try {
       const nextDocument = await pageDocument(destination)
       if (sequence !== navigationSequence) return
       const parsedMain = nextDocument.querySelector('main[data-admin-page]')
       if (!parsedMain) throw new Error('관리자 본문을 찾지 못했습니다.')
-      const removeOldStyles = await loadRouteStyles(nextDocument, destination)
-      if (sequence !== navigationSequence) return
+      preloads = preparePageScripts(nextDocument, destination, sequence)
+      if (!preloads.length) throw new Error('화면 기능을 찾지 못했습니다.')
+      const [activateStyles] = await Promise.all([loadRouteStyles(nextDocument, destination), ...preloads.map(preloadScript)])
+      if (sequence !== navigationSequence || window.AdminAuth.getState().status !== 'authenticated') return
       const nextMain = document.importNode(parsedMain, true)
       document.dispatchEvent(new CustomEvent('admin:before-route-change'))
       if (!options.fromHistory) window.history.pushState({ adminRoute: true }, '', destination)
+      committed = true
+      activateStyles()
       main.replaceWith(nextMain)
       main = nextMain
       syncChrome(destination, nextMain, nextDocument)
       ensureIconAliases()
-      removeOldStyles()
       window.scrollTo({ top: 0, behavior: 'instant' })
-      await executePageScripts(nextDocument, destination, sequence)
+      rememberLocation()
+      mounting = executePageScripts(preloads)
+      await mounting
       document.dispatchEvent(new CustomEvent('admin:route-change', { detail: { url: destination.href } }))
     } catch (error) {
-      if (sequence === navigationSequence) window.location.assign(destination.href)
+      if (sequence !== navigationSequence) return
+      if (committed) { window.location.replace(destination.href); return }
+      pageCache.delete(routeKey(destination))
+      if (options.fromHistory) history.replaceState({adminRoute:true}, '', renderedHref)
+      routeError.textContent = '화면을 불러오지 못했습니다. 다시 선택해 주세요.'
+      routeError.hidden = false
+      clearTimeout(errorTimer)
+      errorTimer = setTimeout(() => { routeError.hidden = true }, 4000)
     } finally {
-      if (sequence === navigationSequence) frame.removeAttribute('aria-busy')
+      for (const link of preloads) link.remove()
+      if (sequence === navigationSequence) {
+        mounting = null
+        pendingHref = null
+        main.inert = false
+        frame.removeAttribute('aria-busy')
+      }
     }
   }
 
@@ -249,19 +370,21 @@
     const destination = routeUrl(link.href)
     if (!isInternalRoute(destination)) return
     event.preventDefault()
-    void go(destination)
+    void go(destination, {menu: link.matches('.admin-nav-link')})
   })
   window.addEventListener('popstate', () => void go(window.location.href, { fromHistory: true }))
 
   const warm = (link) => {
     const destination = routeUrl(link.href)
-    if (isInternalRoute(destination)) void pageDocument(destination).catch(() => {})
+    if (isInternalRoute(destination) && normalizedRoute(destination.pathname) !== normalizedRoute(location.pathname)) {
+      void pageDocument(destination).catch(() => {})
+    }
   }
   frame.addEventListener('pointerover', (event) => { const link = event.target.closest('a[href]'); if (link) warm(link) })
   frame.addEventListener('focusin', (event) => { const link = event.target.closest('a[href]'); if (link) warm(link) })
 
-  document.querySelectorAll('link[rel="stylesheet"][href]').forEach((link) => {
-    if (pageStyleNames.has(assetName(new URL(link.href).pathname))) link.dataset.adminRouteStyle = 'true'
+  pageStyles(document, location.href).forEach(({link, url}) => {
+    routeStyles.set(url.href, {link, ready: Promise.resolve()})
   })
   ensureIconAliases()
   window.AdminNavigation = Object.freeze({ go })

@@ -37,7 +37,14 @@
       && typeof item.hasComment === 'boolean' && Number.isFinite(Date.parse(item.createdAt)) && Number.isFinite(Date.parse(item.updatedAt));
   }
   function shell() {
-    host.innerHTML = `<section class="analytics-panel written-reviews" aria-labelledby="written-reviews-title"><header><div><h2 id="written-reviews-title">작성 리뷰</h2><p>전체 기간의 사용자 리뷰를 작성일 최신순으로 확인합니다. 행을 누르면 작성 내용이 펼쳐집니다.</p></div><span class="written-reviews-order">최신순 · 한국시간</span></header><p class="written-reviews-notice" role="status" tabindex="-1" hidden></p><div class="written-reviews-results" aria-live="polite"></div></section>`;
+    host.innerHTML = `<section class="analytics-panel written-reviews" aria-labelledby="written-reviews-title">
+      <header><h2 id="written-reviews-title">작성 리뷰</h2><span class="written-reviews-order">전체 기간 · 최신순 · 한국시간</span></header>
+      <p class="written-reviews-notice" role="status" tabindex="-1" hidden></p>
+      <div class="written-reviews-results">
+        <div class="written-reviews-index" aria-live="polite"></div>
+        <section class="written-review-detail" id="written-review-detail" aria-label="리뷰 상세" aria-live="polite"></section>
+      </div>
+    </section>`;
     host.querySelector('.written-reviews-results').addEventListener('click', event => {
       const button = event.target.closest('button');
       if (!button) return;
@@ -56,15 +63,36 @@
       event.preventDefault(); void removeReview(event.target);
     });
   }
+  function idleDetail() {
+    const detail = host.querySelector('.written-review-detail');
+    detail.removeAttribute('aria-labelledby');
+    detail.setAttribute('aria-busy', 'false');
+    detail.innerHTML = '<p class="written-review-prompt">리뷰를 선택하면 작성 내용과 평가를 볼 수 있습니다.</p>';
+    detail.scrollTop = 0;
+  }
+  function loading(message) {
+    return `<div class="written-review-loading" role="status">${message}
+      <span class="admin-skeleton" aria-hidden="true"></span>
+      <span class="admin-skeleton" aria-hidden="true"></span>
+      <span class="admin-skeleton" aria-hidden="true"></span>
+    </div>`;
+  }
   function render() {
-    const results = host.querySelector('.written-reviews-results');
+    const results = host.querySelector('.written-reviews-index');
     if (!report.items.length) {
       results.innerHTML = `<div class="written-reviews-empty"><h3>${page === 0 ? '아직 작성된 리뷰가 없습니다.' : '이 페이지의 리뷰가 더 이상 없습니다.'}</h3><p>${page === 0 ? '사용자가 리뷰를 작성하면 이곳에 최신순으로 표시됩니다.' : '리뷰가 삭제되었을 수 있습니다. 최신 목록을 다시 확인해 주세요.'}</p>${page > 0 ? '<button type="button" data-reviews-first>최신 리뷰 보기</button>' : ''}</div>`;
       return;
     }
-    results.innerHTML = `<div class="written-reviews-columns" aria-hidden="true"><span>화장실</span><span title="만족도와 청결도의 평균">평점</span><span>작성자</span><span>작성일</span><span></span></div><ul class="written-reviews-list">${report.items.map((item, index) => {
+    results.innerHTML = `<div class="written-reviews-columns" aria-hidden="true"><span>화장실</span><span title="만족도와 청결도의 평균">평점</span><span>본문</span><span>작성자</span><span>작성일</span></div><ul class="written-reviews-list">${report.items.map((item, index) => {
       const avg = ((item.satisfaction + item.cleanliness) / 2).toFixed(1);
-      return `<li><button type="button" class="written-review-row" data-review-index="${index}" id="written-review-toggle-${index}" aria-expanded="false" aria-controls="written-review-detail-${index}" aria-label="${esc(item.toiletName || '이름 없는 화장실')}, 평균 평점 ${avg}, 작성자 ${esc(item.authorDisplayName)}, 작성일 ${esc(date(item.createdAt))}"><span class="written-review-toilet"><strong title="${esc(item.toiletName)}">${esc(item.toiletName || '이름 없는 화장실')}</strong></span><span class="written-review-rating"><span class="written-review-star" aria-hidden="true">★</span> <strong>${avg}</strong></span><span class="written-review-author" title="${esc(item.authorDisplayName)}">${esc(item.authorDisplayName)}</span><span class="written-review-time"><time datetime="${esc(item.createdAt)}"><span class="written-review-date-long">${esc(date(item.createdAt))}</span><span class="written-review-date-short">${esc(shortDate(item.createdAt))}</span></time></span><span class="written-review-chevron" aria-hidden="true">⌄</span></button><section class="written-review-detail" id="written-review-detail-${index}" role="region" aria-labelledby="written-review-toggle-${index}" hidden></section></li>`;
+      const comment = item.hasComment ? '있음' : '없음';
+      return `<li><button type="button" class="written-review-row" data-review-index="${index}" id="written-review-toggle-${index}" aria-expanded="false" aria-controls="written-review-detail" aria-label="${esc(item.toiletName || '이름 없는 화장실')}, 평균 평점 ${avg}, 본문 ${comment}, 작성자 ${esc(item.authorDisplayName)}, 작성일 ${esc(date(item.createdAt))}">
+        <span class="written-review-toilet"><strong title="${esc(item.toiletName)}">${esc(item.toiletName || '이름 없는 화장실')}</strong></span>
+        <span class="written-review-rating"><span class="written-review-star" aria-hidden="true">★</span> <strong>${avg}</strong></span>
+        <span class="written-review-has-comment">${comment}</span>
+        <span class="written-review-author" title="${esc(item.authorDisplayName)}">${esc(item.authorDisplayName)}</span>
+        <span class="written-review-time"><time datetime="${esc(item.createdAt)}" title="${esc(date(item.createdAt))}"><span class="written-review-date-long">${esc(date(item.createdAt))}</span><span class="written-review-date-short">${esc(shortDate(item.createdAt))}</span></time></span>
+      </button></li>`;
     }).join('')}</ul><footer class="analytics-table-footer written-reviews-footer"><span>이 페이지 ${report.items.length}개 · ${page + 1}페이지</span><div><button type="button" data-reviews-page="previous" ${page === 0 ? 'disabled' : ''}>이전</button><button type="button" data-reviews-page="next" ${report.hasMore ? '' : 'disabled'}>다음</button></div></footer>`;
   }
   async function load(nextPage = 0, cursor = null, message = '') {
@@ -72,13 +100,14 @@
     if (!target?.isConnected) return;
     listController?.abort(); listController = new AbortController(); cancelDetail();
     const controller = listController;
-    const results = target.querySelector('.written-reviews-results');
+    const results = target.querySelector('.written-reviews-index');
+    idleDetail();
     const notice = target.querySelector('.written-reviews-notice');
     notice.textContent = message; notice.hidden = !message;
     if (message) notice.focus();
     pendingPage = nextPage; pendingCursor = cursor;
     results.setAttribute('aria-busy', 'true');
-    results.innerHTML = '<p class="analytics-empty" role="status">작성된 리뷰를 불러오고 있습니다.</p>';
+    results.innerHTML = loading('작성된 리뷰를 불러오고 있습니다.');
     const params = new URLSearchParams({ size: '10' });
     if (cursor) params.set('cursor', cursor);
     const timeout = setTimeout(() => controller.abort(), 15000);
@@ -103,7 +132,7 @@
   }
   function detailHtml(item) {
     const changed = item.updatedAt !== item.createdAt;
-    return `<div class="written-review-detail-heading"><h3>${esc(item.toiletName || '이름 없는 화장실')} <small>리뷰 상세</small></h3>${item.toiletVisibility === 'VISIBLE' ? `<a class="analytics-link" href="https://geupddong.com/toilet/${item.toiletId}" target="_blank" rel="noopener noreferrer">화장실 보기 ↗</a>` : '<span class="written-review-hidden">비공개 화장실</span>'}</div><dl class="written-review-facts"><div><dt>만족도</dt><dd>${item.satisfaction} / 5</dd></div><div><dt>청결도</dt><dd>${item.cleanliness} / 5</dd></div><div><dt>휴지</dt><dd>${item.paper ? '있음' : '없음'}</dd></div><div><dt>대기 시간</dt><dd>${item.waitMinutes === 0 ? '대기 없음' : `${item.waitMinutes}분`}</dd></div></dl><p class="written-review-rating-caption">목록 평점은 만족도와 청결도의 평균입니다.</p><h4>작성 내용</h4><p class="written-review-comment${item.comment.trim() ? '' : ' is-empty'}">${item.comment.trim() ? esc(item.comment) : '작성된 본문이 없습니다.'}</p><p class="written-review-detail-meta">${esc(item.authorDisplayName)} · 작성 ${esc(date(item.createdAt))}${changed ? ` · 수정 ${esc(date(item.updatedAt))}` : ''}</p>`;
+    return `<div class="written-review-detail-heading"><h3>${esc(item.toiletName || '이름 없는 화장실')}</h3>${item.toiletVisibility === 'VISIBLE' ? `<a class="analytics-link" href="https://geupddong.com/toilet/${item.toiletId}" target="_blank" rel="noopener noreferrer">화장실 보기 ↗</a>` : '<span class="written-review-hidden">비공개 화장실</span>'}</div><dl class="written-review-facts"><div><dt>만족도</dt><dd>${item.satisfaction} / 5</dd></div><div><dt>청결도</dt><dd>${item.cleanliness} / 5</dd></div><div><dt>휴지</dt><dd>${item.paper ? '있음' : '없음'}</dd></div><div><dt>대기 시간</dt><dd>${item.waitMinutes === 0 ? '대기 없음' : `${item.waitMinutes}분`}</dd></div></dl><h4>작성 내용</h4><p class="written-review-comment${item.comment.trim() ? '' : ' is-empty'}">${item.comment.trim() ? esc(item.comment) : '작성된 본문이 없습니다.'}</p><p class="written-review-detail-meta">${esc(item.authorDisplayName)} · 작성 ${esc(date(item.createdAt))}${changed ? ` · 수정 ${esc(date(item.updatedAt))}` : ''}</p>`;
   }
   function moderationHtml(item, index) {
     const disabled = !readOnlyPreview() && !canModerate(item);
@@ -177,14 +206,15 @@
     const wasOpen = expanded === index;
     cancelDetail();
     target.querySelectorAll('.written-review-row').forEach(button => button.setAttribute('aria-expanded', 'false'));
-    target.querySelectorAll('.written-review-detail').forEach(region => { region.hidden = true; region.innerHTML = ''; });
-    if (wasOpen && !retry) return;
+    if (wasOpen && !retry) return idleDetail();
     expanded = index;
     const token = ++detailEpoch, listToken = listEpoch;
-    const region = target.querySelector(`#written-review-detail-${index}`);
+    const region = target.querySelector('.written-review-detail');
     target.querySelector(`#written-review-toggle-${index}`).setAttribute('aria-expanded', 'true');
-    region.hidden = false; region.setAttribute('aria-busy', 'true');
-    region.innerHTML = '<p class="analytics-empty" role="status">리뷰 상세를 불러오고 있습니다.</p>';
+    region.setAttribute('aria-labelledby', `written-review-toggle-${index}`);
+    region.setAttribute('aria-busy', 'true');
+    region.innerHTML = loading('리뷰 상세를 불러오고 있습니다.');
+    region.scrollTop = 0;
     detailController = new AbortController();
     const controller = detailController;
     const timeout = setTimeout(() => controller.abort(), 15000);

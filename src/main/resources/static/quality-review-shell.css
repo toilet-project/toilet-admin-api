@@ -1,4 +1,3 @@
-/* Shared outer layout for full-width data review and management workspaces. */
 body.quality-page,
 body.region-page,
 body.change-review-page,
@@ -191,4 +190,225 @@ body.toilet-data-page {
   .admin-page .toilet-data-header h1 {
     font-size: 25px;
   }
+}
+
+/* Both duplicate review queues share a toolbar, list, facility pane and map. */
+.quality-page .quality-shell .quality-workspace.panel {
+  --review-line: var(--ui-line, #d4dcdf);
+  --review-muted: var(--ui-muted, #56656f);
+  --review-ink: var(--work-ink);
+  --review-accent: var(--work-accent);
+  padding: 0;
+  border: 0;
+  box-shadow: none;
+  background: #fff;
+  color: var(--review-ink);
+}
+.quality-page .quality-workspace .quality-toolbar {
+  display: flex;
+  flex-flow: row wrap;
+  align-items: stretch;
+  padding: 0;
+  border: 0;
+  background: #fff;
+}
+.quality-page .quality-workspace .quality-toolbar > :is(input,select,button) {
+  width: auto;
+  max-width: 100%;
+  min-height: 36px;
+  font-size: 13px;
+  white-space: normal;
+}
+.quality-page .quality-workspace .quality-toolbar > input[type=search] { flex: 1 1 210px; min-width: 0; }
+.quality-page .quality-workspace > .status { flex: none; min-height: 18px; height: auto; overflow-wrap: anywhere; line-height: 1.5; }
+.quality-page .quality-workbench { gap: var(--ui-gap, 14px); }
+.quality-page .quality-workbench .quality-pane {
+  min-width: 0;
+  border: 1px solid var(--ui-card-line, #aebbbf);
+  border-radius: 12px;
+  background: #fff;
+  box-shadow: none;
+  container-type: inline-size;
+}
+.quality-page .quality-workbench .quality-pane .quality-pane-head {
+  flex: none;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+  border-bottom-color: var(--review-line);
+  background: var(--ui-soft, #f2f5f7);
+}
+.quality-page .quality-pane-head > button { flex: none; }
+.quality-page .quality-pane .quality-pane-head h2 { color: var(--review-ink); font-size: 16px; font-weight: 650; line-height: 1.5; }
+.quality-page .quality-pane .quality-pane-head p,
+.quality-page .quality-pane .quality-empty-panel p,
+.quality-page .quality-pane .quality-main small,
+.quality-page .quality-pane .quality-toilet-main span,
+.quality-page .quality-pane .quality-list-label span,
+.quality-page .quality-pane .quality-display-group-help p {
+  color: var(--review-muted);
+  font-size: 13px;
+  line-height: 1.55;
+}
+.quality-page .quality-pane .quality-pane-head span { color: var(--review-muted); font-size: 12px; font-weight: 550; letter-spacing: 0; }
+.quality-page .quality-pane .quality-empty-panel > span {
+  font-size: 12px; font-weight: 600; color: var(--review-accent); letter-spacing: 0;
+}
+.quality-page .quality-pane .quality-empty-panel > strong { font-size: 16px; color: var(--review-ink); font-weight: 625; }
+.quality-page .quality-pane .quality-empty-panel > p { max-width: 34ch; word-break: keep-all; }
+.quality-page .quality-list-column .quality-pane-head { justify-content: flex-start; }
+.quality-page .quality-list-column .dn-group-tools { flex: 1 0 auto; }
+.quality-page .quality-list-column #dn-work-filter { margin-left: auto; }
+.quality-page .quality-list-column .quality-pane-head :is(#quality-group-summary,#dn-total) {
+  flex: none; color: var(--review-muted);
+  font-variant-numeric: tabular-nums; font-size: 13px; font-weight: 550;
+}
+.quality-page .quality-pane .quality-list { gap: 10px; }
+.quality-page .quality-pane .quality-list-item { min-width: 0; min-height: 94px; gap: 9px; padding: 12px 10px; }
+.quality-page .quality-pane .quality-main { gap: 4px; }
+.quality-page .quality-pane .quality-count { background: transparent; color: var(--review-accent); font-size: 14px; font-weight: 650; }
+.quality-page .quality-pane :is(.quality-list-item:not(.dn-group),.quality-toilet) { border-color: var(--review-line); }
+.quality-page .quality-pane .quality-side :is(.quality-state,b) { font-size: 12px; font-weight: 600; line-height: 1.45; }
+.quality-page .quality-pane .quality-side b,
+.quality-page .quality-pane .quality-state.needs_correction { color: #80491c; }
+.quality-page .quality-pane .quality-state.pending { background: transparent; padding-inline: 0; color: var(--review-muted); }
+.quality-page .quality-pane .quality-main strong { word-break: keep-all; text-wrap: pretty; }
+.quality-page .quality-pane .quality-state.confirmed_shared { background: var(--ui-tint, #eaf1ef); color: var(--review-accent); }
+.quality-page .quality-pane .quality-main strong,
+.quality-page .quality-pane .quality-toilet-main strong { font-size: 14px; font-weight: 600; line-height: 1.5; color: var(--review-ink); }
+.quality-page .quality-pane :is(.quality-pane-head h2,.quality-pane-head p,.quality-main strong,.quality-main small,
+  .quality-toilet-main strong,.quality-toilet-main span,.quality-display-group-help p,.quality-display-group-chip,
+  .coordinate-form label > strong,.coordinate-marker-card strong,.coordinate-marker-direction span) {
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  overflow: visible;
+}
+.quality-page .quality-pane :is(.quality-list-item.is-selected,.quality-toilet.is-checked,.quality-toilet.is-editing,
+  .dn-group-row:has(.dn-group[aria-pressed=true]),.dn-facility.selected) {
+  background: var(--work-selected);
+  border-color: var(--review-accent);
+  box-shadow: none;
+}
+.quality-page .quality-pane .quality-list-item:focus-visible { outline-offset: -3px; }
+.quality-page .quality-list-column .quality-list-scroll { min-width: 0; scrollbar-gutter: stable; }
+.quality-page .quality-list-column .report-pagination:not(:empty) {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0,32px);
+  justify-content: center;
+  gap: 2px;
+  min-width: 0;
+  flex: none;
+  padding: 6px 4px;
+  background: #fff;
+  border-color: var(--review-line);
+}
+.quality-page .quality-list-column .report-pagination:empty { display: none; }
+.quality-page .quality-pane .report-pagination :is(button,.quality-page-move) { min-width: 0; padding: 0; font-size: 12px; }
+
+/* The facility list must remain reachable even with reports and change history open. */
+.quality-page .quality-workbench :is(.quality-detail,.dn-middle,.coordinate-editor) { overflow-y: auto; scrollbar-gutter: stable; }
+.quality-page .quality-detail .quality-toilets-section { flex: 1 0 auto; min-width: 0; padding: 0; }
+.quality-page .quality-detail .quality-toilets { overflow: visible; gap: 10px; padding: 12px; }
+.quality-page .quality-detail :is(.quality-review-box,.quality-display-group-box,.coordinate-hide-box) {
+  margin: 0;
+  padding: 9px 12px;
+  border: 0;
+  border-bottom: 1px solid var(--review-line);
+  border-radius: 0;
+  background: #fff;
+}
+.quality-page .quality-detail :is(.quality-reports,.quality-reports strong) { font-size: 12px; }
+.quality-page .quality-detail .quality-reports { max-height: 96px; overflow-wrap: anywhere; }
+.quality-page .quality-detail .quality-review-box { grid-template-columns: auto minmax(0,1fr) auto; gap: 6px; }
+.quality-page .quality-detail .quality-list-label { flex-wrap: wrap; gap: 4px 8px; padding: 9px 12px 0; }
+.quality-page .quality-detail .quality-display-group-form { grid-template-columns: minmax(0,1fr) auto auto; }
+.quality-page .quality-detail :is(.quality-selection-bar,.coordinate-hide-summary,.quality-display-group-help,.coordinate-hide-choice) { flex-wrap: wrap; }
+.quality-page .quality-detail :is(.quality-review-box,.quality-display-group-box,.coordinate-hide-box) :is(button,input,select,textarea,label,strong),
+.quality-page .quality-detail :is(.quality-list-label strong,.quality-auto-translation,.quality-history summary,.coordinate-hide-choice,.coordinate-edit) {
+  min-width: 0;
+  font-size: 12px;
+}
+.quality-page .quality-detail :is(.quality-review-box,.quality-display-group-box,.coordinate-hide-box) :is(button,input,select,textarea) { font-size: 13px; }
+.quality-page .quality-detail :is(.quality-selection-bar button,.coordinate-hide-summary button) { color: var(--review-muted); }
+.quality-page .quality-detail .quality-toilet { gap: 9px; padding: 11px 10px; grid-template-columns: 20px minmax(0,1fr) auto; }
+.quality-page .quality-detail .quality-toilet > .coordinate-edit { grid-column: 3; grid-row: 1; }
+.quality-page .quality-detail .quality-display-group-chip {
+  grid-column: 2 / -1; justify-self: start; max-width: 100%; font-size: 12px; border-radius: 7px;
+  color: var(--review-accent); font-weight: 550; border-color: var(--review-line); background: var(--ui-tint, #eaf1ef);
+}
+.quality-page .quality-detail .quality-history { margin-top: 0; background: #fff; }
+.quality-page .quality-detail .quality-history-table { max-width: 100%; }
+
+/* The editor width varies independently of the viewport when the rail opens. */
+.quality-page .coordinate-editor :is(.coordinate-form input,.coordinate-form label,.coordinate-note-actions button,
+  .coordinate-form label > strong,.coordinate-map-search button,.coordinate-map-search input,.coordinate-save-button) {
+  min-width: 0;
+  font-size: 13px;
+}
+.quality-page .coordinate-editor :is(.coordinate-marker-card-head strong,.coordinate-marker-direction label,
+  .coordinate-marker-group-composer button,.coordinate-marker-group-composer strong,.coordinate-marker-group-composer input,
+  .coordinate-marker-groups strong,.coordinate-marker-toilets strong,.coordinate-marker-groups button,
+  .coordinate-map-status,.coordinate-map-search p) { font-size: 12px; }
+.quality-page .coordinate-editor .coordinate-save-button,
+.quality-page .coordinate-editor .coordinate-map-search button { font-weight: 600; }
+.quality-page .coordinate-editor .coordinate-save-button:not(:disabled) { background: var(--review-accent); border-color: var(--review-accent); }
+.quality-page .coordinate-editor .coordinate-form label > strong { padding: 6px 9px; font-variant-numeric: tabular-nums; }
+.quality-page .coordinate-editor .coordinate-form input { width: 100%; }
+.quality-page .coordinate-editor .coordinate-map-stage .coordinate-marker-card { max-height: min(330px,calc(100% - 24px)); }
+@container (max-width: 550px) {
+  .quality-page .quality-pane .coordinate-form { grid-template-columns: minmax(0,1fr); }
+  .quality-page .quality-pane .coordinate-form > :is(label:nth-child(2),.coordinate-note-field,.coordinate-save-button) { grid-column: 1; }
+  .quality-page .quality-pane .coordinate-map-search form { grid-template-columns: minmax(0,1fr) auto; }
+  .quality-page .quality-pane .coordinate-map-search button.is-secondary { grid-column: 1 / -1; }
+  .quality-page .quality-pane .coordinate-marker-card-sticky { position: static; }
+}
+@container (max-width: 360px) {
+  .quality-page .quality-detail .quality-review-box { grid-template-columns: minmax(0,1fr) auto; }
+  .quality-page .quality-detail .quality-review-box input { grid-area: 2 / 1 / 3 / -1; }
+  .quality-page .quality-detail .quality-display-group-form { grid-template-columns: minmax(0,1fr) auto; }
+  .quality-page .quality-detail .quality-auto-translation { grid-row: 2; }
+  .quality-page .quality-list-column .quality-list-item { grid-template-columns: 32px minmax(0,1fr); }
+  .quality-page .quality-list-column .quality-side { grid-column: 2; display: flex; flex-wrap: wrap; }
+}
+@media (max-width: 760px) {
+  .quality-page .admin-workspace main.dashboard-shell.quality-shell {
+    display: flex;
+    flex-direction: column;
+    height: calc(100dvh - var(--admin-topbar-height,52px));
+    min-height: 550px;
+    padding-block: 10px;
+  }
+  .quality-page .quality-shell .quality-workspace.panel { display: flex; flex-direction: column; width: 100%; min-height: 270px; }
+  .quality-page .quality-shell .quality-workbench[data-review-step] { flex: 1; min-height: 270px; }
+  .quality-page .quality-shell .page-header.quality-page-header {
+    width: 100%;
+    display: flex;
+    flex-flow: row wrap;
+    flex: none;
+    min-height: 0;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }
+  .quality-page .quality-shell .page-header.quality-page-header h1 { font-size: 19px; }
+  .quality-page .quality-shell .quality-page-header p { display: none; }
+  .quality-page .quality-shell .quality-page-header .secondary-link { padding: 0 8px; min-height: 34px; }
+  .quality-page .quality-shell .quality-toolbar {
+    display: grid;
+    flex: none;
+    grid-template-columns: repeat(2,minmax(0,1fr));
+    gap: 6px;
+    padding: 0;
+  }
+  .quality-page .quality-shell .quality-toolbar > input[type=search] { grid-column: 1 / -1; min-width: 0; }
+  .quality-page .quality-shell .quality-toolbar > :is(select,button) { min-width: 0; padding-inline: 6px; }
+  .quality-page .quality-shell:has([data-review-step]:not([data-review-step=list])) :is(.quality-toolbar,.quality-page-header .secondary-link) { display: none; }
+  .quality-page .quality-shell .quality-workbench[data-review-step] > :is(.quality-pane,.quality-stack) {
+    flex: 1;
+    height: auto;
+    min-height: 0;
+  }
+  .quality-page .coordinate-editor .coordinate-map-stage { min-height: 220px; }
 }

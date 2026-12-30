@@ -31,6 +31,14 @@ class UsageHistoryPersistenceTest {
                 assertThat(store.find("google-maps","2026-09").metrics().get("maps-sdk").used()).isEqualTo(56);
                 assertThat(session.createQuery("select count(e) from UsageHistoryEntity e",Long.class).getSingleResult()).isEqualTo(1);
                 assertThat(store.find("google-maps","2026-08")).isNull();
+                tx=session.beginTransaction();
+                store.save("google-maps",new Snapshot("2026-11",Instant.parse("2026-11-10T07:00:00Z"),"Monitoring","project-one",Map.of("maps-sdk",new Counter(22,null))));
+                store.save("google-places",new Snapshot("2026-10",Instant.parse("2026-10-10T07:00:00Z"),"Monitoring","project-one",Map.of("places-details",new Counter(100,null))));
+                tx.commit(); session.clear();
+                assertThat(store.latest("google-maps","2026-08")).isNull();
+                assertThat(store.latest("google-maps","2026-10").metrics().get("maps-sdk").used()).isEqualTo(56);
+                assertThat(store.latest("google-maps","2026-11").metrics().get("maps-sdk").used()).isEqualTo(22);
+                assertThat(store.latest("google-translation","2026-12")).isNull();
             }
         }
     }

@@ -1,5 +1,6 @@
 (() => {
-  const $=id=>document.getElementById(id)
+  const workspace=document.querySelector('main[data-admin-page="duplicate-names"]')
+  const $=id=>workspace.querySelector('#'+id)
   const localPreview=location.hostname==='127.0.0.1' && location.port==='8796'
   const previewRoot=location.hostname==='preview.geupddong.com'&&location.pathname.startsWith('/admin-duplicates/')?'/admin-duplicates':''
   const isolatedPreview=localPreview||!!previewRoot
@@ -65,8 +66,9 @@
     for(const id of ['dn-match','dn-member-match','dn-member-scope','dn-filter','dn-search','dn-work-filter','dn-cleanup-open'])$(id).disabled=saving
     document.querySelectorAll('[data-work-hide]').forEach(b=>b.disabled=saving)
   }
+  const groupSize = globalThis.AdminLoading?.rows(69, 300) ?? 20
   function pagination(){
-    const pages=Math.ceil(total/20),current=Math.min(page,Math.max(0,pages-1)),count=Math.min(5,pages),start=Math.min(Math.max(current-Math.floor(count/2),0),pages-count)
+    const pages=Math.ceil(total/groupSize),current=Math.min(page,Math.max(0,pages-1)),count=Math.min(5,pages),start=Math.min(Math.max(current-Math.floor(count/2),0),pages-count)
     if(pages<=1){$('dn-pagination').innerHTML='';return}
     const icons={first:'m11 7-5 5 5 5M18 7l-5 5 5 5',previous:'m15 7-5 5 5 5',next:'m9 7 5 5-5 5',last:'m6 7 5 5-5 5M13 7l5 5-5 5'}
     const button=(label,target,disabled,icon)=>`<button type="button" class="dn-page-button ${icon?'quality-page-move':'quality-page-number'}" data-page="${target}" ${disabled?'disabled':''} ${!icon&&target===current?'aria-current="page"':''} aria-label="${icon?label:label+'페이지'}">${icon?`<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${icons[icon]}"/></svg>`:label}</button>`
@@ -77,10 +79,11 @@
     if(saving&&!keep)return
     const token=++sequence
     if(!keep)clearGroup()
+    globalThis.AdminLoading?.start($('dn-groups'), groupSize)
     try{
-      const data=await request(`${endpoint}?keyword=${encodeURIComponent($('dn-search').value.trim())}&includeHidden=${$('dn-filter').value}&workVisibility=${$('dn-work-filter').value||'VISIBLE'}&match=${match()}&page=${page}&size=20`)
+      const data=await request(`${endpoint}?keyword=${encodeURIComponent($('dn-search').value.trim())}&includeHidden=${$('dn-filter').value}&workVisibility=${$('dn-work-filter').value||'VISIBLE'}&match=${match()}&page=${page}&size=${groupSize}`)
       if(token!==sequence)return false
-      total=data.totalElements;groupItems=data.items;if(page>0&&page>=Math.ceil(total/20)){page=Math.max(0,Math.ceil(total/20)-1);return groups(keep,advance)}
+      total=data.totalElements;groupItems=data.items;if(page>0&&page>=Math.ceil(total/groupSize)){page=Math.max(0,Math.ceil(total/groupSize)-1);return groups(keep,advance)}
       $('dn-total').textContent=total.toLocaleString('ko-KR')+'개';pagination()
       $('dn-groups').innerHTML=groupItems.map((g,index)=>`<div class="dn-group-row ${g.workHidden?'is-work-hidden':''}"><button type="button" class="dn-group quality-list-item" data-index="${index}" aria-pressed="${!!activeGroup&&groupKey(activeGroup)===groupKey(g)}"><span class="quality-count">${g.total}</span><span class="quality-main"><strong>${esc(g.name)}</strong>${match()!=='ALL'?`<small>${esc(match()==='DISTRICT'?g.regionName:coordinateKey(g))}</small>`:''}<small>표시 ${g.total-g.hidden} · 시설 숨김 ${g.hidden}</small></span></button><button type="button" class="dn-work-toggle" role="switch" aria-checked="${!!g.workHidden}" aria-label="${esc(g.name)} 작업 숨김" data-work-hide="${index}" title="${g.workHidden?'작업 숨김 해제':'내 작업 목록에서 숨기기'}"><i aria-hidden="true"></i></button></div>`).join('')||`<p class="dn-empty">${$('dn-work-filter').value==='HIDDEN'?'작업에서 숨긴 그룹이 없습니다.':'조건에 맞는 중복 그룹이 없습니다.'}</p>`
       document.querySelectorAll('.dn-group').forEach(b=>b.onclick=()=>{if(!saving)void facilities(groupItems[Number(b.dataset.index)])})
@@ -101,7 +104,7 @@
           ($('dn-work-filter').value!=='ALL'?groupItems.slice(advance.position).find(eligible):null):null
         if(target)return facilities(target)
         const fallback=previous?{page,key:groupKey(previous)}:advance.fallback
-        if(page+1<Math.ceil(total/20)){page++;return groups(true,{...advance,fallback})}
+        if(page+1<Math.ceil(total/groupSize)){page++;return groups(true,{...advance,fallback})}
         if(fallback){page=fallback.page;return groups(true,{...advance,fallback,returning:true})}
         if(page>0){page--;return groups(true,{...advance,fallback:{key:null},returning:true})}
         clearGroup()
@@ -109,7 +112,8 @@
       else if(keep&&activeGroup)return facilities(activeGroup,true)
       else clearGroup()
       return true
-    }catch(e){message(e.message);return false}
+    }catch(e){if(token===sequence)message(e.message);return false}
+    finally{if(token===sequence)globalThis.AdminLoading?.finish($('dn-groups'))}
   }
   async function toggleWorkVisibility(group){
     if(saving||!group)return
@@ -278,5 +282,11 @@
   async function start(){try{if(isolatedPreview){const meta=await request('/preview/status');$('dn-preview').hidden=false;$('dn-preview').textContent=meta.realApi?`실제 API·배치 코드 + 별도 MySQL · 공개 시설 ${meta.facilityCount.toLocaleString()}개 사본 · 지역 검증 자료 ${meta.regionSourceDate||'미연결'} 기준 · 시험 관리자 · 운영 DB 변경 없음`:`실제 공개 시설 정보 기반 · ${meta.sourceDate} 수집본 · 가상 관리자 / 시험 저장만 가능 · 운영 DB 연결 없음`;$('dn-map-settings').hidden=!localPreview}
     if(!await AdminAuth.start(document.querySelector('main[data-admin-page]'),{profileUrl:base+'/api/v1/auth/me',credentials:isolatedPreview?'omit':'include'}))return;$('dn-cleanup-open').hidden=isolatedPreview;await groups()
   }catch(e){message(e.message)}}
+  document.addEventListener('admin:before-route-change',()=>{
+    clearTimeout(timer)
+    ++sequence
+    ++detailSequence
+    releaseMap()
+  }, {once:true})
   void start()
 })();

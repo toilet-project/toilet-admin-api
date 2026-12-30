@@ -39,12 +39,21 @@ public class ApiUsagePreviewServer {
                 live ? System.getenv().getOrDefault("API_USAGE_GOOGLE_TRANSLATION_PROJECT_ID","") : "");
         var naver = new NaverUsageClient(mapper,live ? System.getenv().getOrDefault("API_USAGE_NAVER_CREDENTIALS_FILE","") : "",
                 live ? System.getenv().getOrDefault("API_USAGE_NAVER_CREDENTIALS_BASE64","") : "");
-        var service = new ApiUsageService(new UsageCatalog(mapper),reader,google,naver,clock);
         Path historyPath=Path.of(System.getenv().getOrDefault("API_USAGE_PREVIEW_HISTORY_DIRECTORY","build/api-usage-preview-history"));
         UsageHistoryStore historyStore=new UsageHistoryStore() {
             public Snapshot find(String id,String month) throws Exception {
                 Path file=historyPath.resolve(id+"-"+month+".json");
                 return Files.exists(file) ? mapper.readValue(Files.readString(file),Snapshot.class) : null;
+            }
+            public Snapshot latest(String id, String throughMonth) throws Exception {
+                if (!Files.isDirectory(historyPath)) return null;
+                try (var files = Files.list(historyPath)) {
+                    var latest = files.map(path -> path.getFileName().toString())
+                            .filter(name -> name.matches(id + "-[0-9]{4}-[0-9]{2}[.]json"))
+                            .map(name -> name.substring(id.length() + 1, name.length() - 5))
+                            .filter(month -> month.compareTo(throughMonth) <= 0).max(String::compareTo);
+                    return latest.isPresent() ? find(id, latest.get()) : null;
+                }
             }
             public void save(String id,Snapshot value) throws Exception {
                 Files.createDirectories(historyPath);
@@ -55,6 +64,7 @@ public class ApiUsagePreviewServer {
                 } finally { Files.deleteIfExists(temp); }
             }
         };
+        var service = new ApiUsageService(new UsageCatalog(mapper),reader,google,naver,historyStore,clock);
         var history=new UsageHistoryService(new UsageCatalog(mapper),reader,google,naver,historyStore,clock);
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1",port),10);
         var executor = Executors.newFixedThreadPool(3); server.setExecutor(executor);

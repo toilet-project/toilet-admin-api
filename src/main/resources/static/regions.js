@@ -159,12 +159,17 @@ function workProgress(detail) {
   return `<div class="region-work-steps"><span class="${located ? 'done' : ''}">1. 좌표 ${located ? '입력됨' : '입력 필요'}</span><span class="${districtConfirmed ? 'done' : ''}">2. 시·군·구 ${districtConfirmed ? '확인됨' : '확인 필요'}</span></div><p>${message}</p>`
 }
 
+const regionSize = globalThis.AdminLoading?.rows(68, 260, 15) ?? 15
 async function loadList(nextPage = 0) {
   const sequence = ++listSequence
+  const placeholders = $('region-list').querySelectorAll?.('.region-list-skeleton')
+  if (placeholders?.length) {
+    for (let i = placeholders.length; i < regionSize; i++) $('region-list').append(placeholders[0].cloneNode())
+  }
   $('region-workspace').setAttribute('aria-busy', 'true')
   $('region-status').textContent = '검토 목록을 불러오는 중…'
   try {
-    const query = new URLSearchParams({ status:filterStatus, page:String(nextPage), size:'15' })
+    const query = new URLSearchParams({ status:filterStatus, page:String(nextPage), size:String(regionSize) })
     const data = await request(`/api/admin/v1/regions?${query}`)
     if (sequence !== listSequence || !$('auth-shell').hidden) return
     if (data.page > 0 && data.page >= data.totalPages) {
@@ -179,7 +184,7 @@ async function loadList(nextPage = 0) {
     if (current && workingRowOnPage()) workingRow.item = current
     if (changedPage) $('region-list').scrollTop = 0
     renderList()
-  } catch (error) { if (sequence === listSequence) $('region-status').textContent = error.message }
+  } catch (error) { if (sequence === listSequence) { $('region-list').querySelectorAll?.('.region-list-skeleton').forEach(node => node.remove()); $('region-status').textContent = error.message } }
   finally { if (sequence === listSequence) $('region-workspace').setAttribute('aria-busy', 'false') }
 }
 
@@ -235,7 +240,7 @@ async function loadDetail(id, keepPosition = false) {
   const sequence = ++detailSequence
   document.querySelectorAll('.region-item').forEach(node => node.setAttribute('aria-pressed', String(Number(node.dataset.id) === id)))
   const target = $('region-detail')
-  target.innerHTML = '<p class="status">판정 근거를 불러오는 중…</p>'
+  target.innerHTML = '<p role="status" class="status">판정 근거를 불러오는 중…</p><div aria-hidden="true" class="admin-skeleton region-detail-loading"></div>'
   try {
     const detail = await request(`/api/admin/v1/regions/${id}`)
     if (sequence !== detailSequence) return
@@ -465,7 +470,13 @@ async function mountMap(item, sequence) {
         saving = false
         await loadDetail(item.toiletId, true)
         await loadList(page)
-        if (selected === item.toiletId && $('region-save-status')) $('region-save-status').textContent = '확정 좌표를 저장했습니다. 상단에서 현재 위치의 시·군·구 확인 상태를 확인해 주세요.'
+        if (selected === item.toiletId && $('region-save-status')) {
+          $('region-save-status').textContent = '확정 좌표를 저장했습니다. 상단에서 현재 위치의 시·군·구 확인 상태를 확인해 주세요.'
+          if (!$('region-coordinate-edit').open) {
+            const message = $('region-status').querySelector('span')
+            if (message) message.textContent = '확정 좌표를 저장했습니다. 현재 시·군·구 판정을 확인해 주세요.'
+          }
+        }
       } catch (error) { if (live()) { $('region-save-status').textContent = error.message; $('region-save').disabled = false } }
       finally { saving = false }
     })
@@ -519,14 +530,25 @@ function mountFilter() {
     const next = event.key === 'Home' ? 0 : event.key === 'End' ? options.length - 1 : event.key === 'ArrowDown' ? (current + 1) % options.length : (current - 1 + options.length) % options.length
     options[next].focus()
   })
-  document.addEventListener('click', (event) => { if (!picker.contains(event.target)) close() })
+  const outside = event => { if (!picker.contains(event.target)) close() }
+  document.addEventListener('click', outside)
+  document.addEventListener('admin:before-route-change', () => {
+    document.removeEventListener('click', outside)
+    ++listSequence
+    ++detailSequence
+  }, { once:true })
 }
 
 async function start() {
   try {
     if (!await AdminAuth.start(authPageRoot)) return
     mountFilter()
-    $('region-refresh').addEventListener('click', () => { if (saving) return; void loadList(page); if (selected != null) void loadDetail(selected) })
+    $('region-refresh').addEventListener('click', () => {
+      if (saving) return
+      void loadList(page)
+      // Keep the current map, evidence and coordinate draft intact during a list refresh.
+      if (selected != null && !$('region-coordinate-edit')) void loadDetail(selected)
+    })
     await loadList()
     if (Number.isSafeInteger(initialToiletId) && initialToiletId > 0) await loadDetail(initialToiletId)
   } catch {

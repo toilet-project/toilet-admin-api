@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="ko" data-admin-auth="checking">
+<head>
+  <link rel="preload" href="/brand/pretendard-1.3.9/PretendardVariable.woff2" as="font" type="font/woff2" crossorigin />
+  <link rel="stylesheet" href="/admin-auth.css?v=1" />
+  <script src="/admin-responsive.js?v=7"></script>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>급똥 관리자 | 시설 번역 검토</title>
+  <link rel="stylesheet" href="/dashboard.css?v=15" />
+  <link rel="stylesheet" href="/admin-shell.css?v=9" />
+  <link rel="stylesheet" href="/admin-session.css?v=1" />
+  <link rel="stylesheet" href="/translation-review.css?v=1" />
+  <link rel="icon" type="image/svg+xml" href="/brand/hangul-point-v1/favicon.svg" /><link rel="icon" type="image/png" sizes="32x32" href="/brand/hangul-point-v1/favicon-32.png" /><link rel="apple-touch-icon" sizes="180x180" href="/brand/hangul-point-v1/apple-touch-icon.png" /><link rel="stylesheet" href="/brand.css?v=3" />
+  <link rel="stylesheet" href="/admin-responsive.css?v=12" />
+</head>
+<body class="admin-page translation-review-page">
+<noscript><p>관리자 페이지를 사용하려면 JavaScript를 켜 주세요.</p></noscript>
+  <main id="loading-shell" class="page-loading" aria-live="polite"><span class="loading-spinner" aria-hidden="true"></span><p>로그인 상태 확인 중...</p></main>
+  <main id="auth-shell" class="auth-shell" hidden><section class="login-card"><span class="admin-login-brand" role="img" aria-label="급똥">급똥</span><p class="eyebrow">GEUPDDONG ADMIN</p><h1 id="auth-title">관리자 로그인</h1><p id="auth-description">승인된 관리자 계정으로 로그인해 주세요.</p><div class="login-actions"><a href="https://api.geupddong.com/api/v1/auth/login/google?returnTo=admin">Google로 로그인</a><a class="kakao-login" href="https://api.geupddong.com/api/v1/auth/login/kakao?returnTo=admin">Kakao로 로그인</a></div></section></main>
+
+  <main id="tr-shell" class="dashboard-shell" data-admin-page="translation-review" data-admin-title="시설 번역 검토" hidden>
+    <header class="page-header">
+      <div><h1>시설 번역 검토</h1><p>공개 시설 중 주소 자동 보완 등 처리 대기 사유와 직접 검토가 필요한 번역을 확인하세요.</p></div>
+      <span class="tr-readonly">읽기 전용</span>
+    </header>
+    <div class="tr-toolbar">
+      <div role="group" aria-label="처리 구분">
+        <button type="button" data-queue="ALL" aria-pressed="true">전체 <b>—</b></button>
+        <button type="button" data-queue="REVIEW" aria-pressed="false">직접 검토 <b>—</b></button>
+        <button type="button" data-queue="PENDING" aria-pressed="false">처리 대기 <b>—</b></button>
+      </div>
+      <label class="tr-search"><svg class="admin-icon" aria-hidden="true"><use href="#admin-icon-search"/></svg>
+        <input id="tr-search" type="search" aria-label="시설명, 주소 또는 시설 ID 검색" placeholder="시설명·주소·시설 ID 검색" maxlength="100" autocomplete="off" />
+      </label>
+      <button type="button" id="tr-refresh" data-responsive-refresh aria-label="번역 목록 새로고침" title="목록 새로고침"><svg class="admin-icon" aria-hidden="true"><use href="#admin-icon-refresh"/></svg></button>
+    </div>
+    <div class="tr-workspace" aria-busy="true">
+      <section class="tr-list" aria-label="번역 검토 목록">
+        <div class="tr-columns tr-heading" aria-hidden="true"><span>시설명 · 주소</span><span>처리 구분 · 사유</span><span>완료 언어</span></div>
+        <div id="tr-rows"></div>
+        <footer><span id="tr-status" role="status">시설 목록을 확인하고 있어요.</span>
+          <nav aria-label="시설 목록 페이지"><button id="tr-prev" type="button" disabled>이전</button><span id="tr-page">—</span><button id="tr-next" type="button" disabled>다음</button></nav>
+        </footer>
+      </section>
+      <section id="tr-detail" aria-label="선택한 시설의 언어별 번역 현황" aria-live="polite"></section>
+    </div>
+  </main>
+
+  <script src="/admin-auth.js?v=1"></script><script src="/admin-shell.js?v=18"></script><script src="/admin-session.js?v=3"></script><script src="/translation-review.js?v=1" data-admin-route></script>
+</body>
+</html>

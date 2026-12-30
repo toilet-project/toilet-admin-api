@@ -30,6 +30,22 @@ public class ServiceAnalyticsRepository {
         return count != null && count == 3;
     }
 
+    record Day(LocalDate date, SummaryMetrics metrics, Instant calculatedAt) {}
+
+    List<Day> overviewDays(LocalDate start, LocalDate end) {
+        return jdbc.query("""
+                SELECT analytics_date, active_users, new_users, sessions, views, engaged_sessions,
+                       key_events, total_engagement_seconds, calculated_at
+                  FROM service_analytics_daily_summary
+                 WHERE analytics_date BETWEEN ? AND ?
+                 ORDER BY analytics_date
+                """, (rs, row) -> new Day(rs.getDate(1).toLocalDate(),
+                        summary(rs.getLong(2), rs.getLong(3), rs.getLong(4), rs.getLong(5),
+                                rs.getLong(6), rs.getLong(7), rs.getLong(8)),
+                        rs.getTimestamp(9) == null ? null : rs.getTimestamp(9).toInstant()),
+                Date.valueOf(start), Date.valueOf(end));
+    }
+
     public SummaryMetrics summary(LocalDate start, LocalDate end) {
         return jdbc.queryForObject("""
                 SELECT COALESCE(SUM(active_users),0), COALESCE(SUM(new_users),0),

@@ -5,11 +5,15 @@ import com.example.toiletadmin.sync.model.BatchSyncHistory;
 import com.example.toiletadmin.sync.model.BatchSyncStatus;
 import com.example.toiletadmin.sync.repository.BatchSyncHistoryRepository;
 import java.io.File;
+import java.net.http.HttpClient;
+import java.net.http.HttpTimeoutException;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
 
 @Service
@@ -27,7 +31,11 @@ public class OperationsStatusService {
     ) {
         this.jdbcTemplate = jdbcTemplate;
         this.historyRepository = historyRepository;
-        this.restClient = RestClient.create();
+        // The dashboard stops waiting at 8s. Keep time for the local checks and the response.
+        var factory = new JdkClientHttpRequestFactory(HttpClient.newBuilder()
+                .connectTimeout(Duration.ofSeconds(2)).build());
+        factory.setReadTimeout(Duration.ofSeconds(4));
+        this.restClient = RestClient.builder().requestFactory(factory).build();
         this.apiHealthUrl = apiHealthUrl;
     }
 
@@ -57,6 +65,9 @@ public class OperationsStatusService {
             restClient.get().uri(apiHealthUrl).retrieve().toBodilessEntity();
             return up("공개 API 연결 정상");
         } catch (RuntimeException exception) {
+            if (exception instanceof ResourceAccessException access && access.contains(HttpTimeoutException.class)) {
+                return new OperationsStatusResponse.ServiceStatus("UNKNOWN", "응답 지연으로 공개 API 상태를 확인하지 못했습니다.");
+            }
             return down("공개 API 연결 실패");
         }
     }

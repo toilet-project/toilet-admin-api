@@ -4,10 +4,12 @@ import com.example.toiletadmin.cloudflare.dto.CloudflareMonitoringResponse;
 import com.example.toiletadmin.cloudflare.dto.CloudflareMonitoringResponse.*;
 import com.example.toiletadmin.cloudflare.service.CloudflareAnalyticsClient.Dataset;
 import com.example.toiletadmin.cloudflare.service.CloudflareAnalyticsClient.MonitorDataset;
+import com.example.toiletadmin.monitoring.UsageTimings;
 import java.time.*;
 import java.time.temporal.ChronoUnit;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Supplier;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
@@ -24,7 +26,9 @@ public class CloudflareMonitoringService {
     private final Clock clock;
     private CloudflareMonitoringResponse cached;
     private static final List<String> SECTION_KEYS = List.of("r2", "writes", "workers", "d1", "storage", "traffic", "objects", "refresh");
-    private final Map<String, Object> sectionLocks = new ConcurrentHashMap<>();
+    // Do not pin Java 21 virtual threads to their carriers while awaiting provider I/O.
+    private final ReentrantLock aggregateLock = new ReentrantLock();
+    private final Map<String, ReentrantLock> sectionLocks = new ConcurrentHashMap<>();
     private final Map<String, CloudflareMonitoringResponse> sectionCache = new ConcurrentHashMap<>();
     private RefreshHealth latestRefresh;
     @Autowired
@@ -40,18 +44,31 @@ public class CloudflareMonitoringService {
         this.client=client; this.enabled=enabled; this.cacheSeconds=Math.max(30,cacheSeconds);
         this.domain=domain; this.bucket=bucket; this.clock=clock;
     }
-    public synchronized CloudflareMonitoringResponse getMonitoring() {
-        Instant now=clock.instant();
-        if(cached!=null && now.isBefore(cached.checkedAt().plusSeconds(cacheSeconds))) return cached;
+    public CloudflareMonitoringResponse getMonitoring() {
+        aggregateLock.lock();
+        try { return loadMonitoring(clock.instant()); }
+        finally { aggregateLock.unlock(); }
+    }
+    private static Instant windowEnd(Instant now) {
+        return now.minusSeconds(900).truncatedTo(ChronoUnit.HOURS);
+    }
+    private CloudflareMonitoringResponse loadMonitoring(Instant now) {
+        Instant end=windowEnd(now), start=end.minusSeconds(86400);
+        if(cached!=null && cached.end().equals(end) && now.isBefore(cached.checkedAt().plusSeconds(cacheSeconds))) return cached;
         Map<String,Section<?>> sections=new LinkedHashMap<>();
+        Instant oldestCheck=now;
         try(var executor=Executors.newVirtualThreadPerTaskExecutor()) {
             Map<String,CompletableFuture<CloudflareMonitoringResponse>> pending=new LinkedHashMap<>();
             SECTION_KEYS.forEach(key->pending.put(key,CompletableFuture.supplyAsync(()->loadSection(key,now),executor)));
-            pending.forEach((key,future)->sections.put(key,future.join().sections().get(key)));
+            for (var entry : pending.entrySet()) {
+                var result = entry.getValue().join();
+                sections.put(entry.getKey(), result.sections().get(entry.getKey()));
+                // Assembling a report must not extend the lifetime of a previously cached panel.
+                if (result.checkedAt().isBefore(oldestCheck)) oldestCheck = result.checkedAt();
+            }
         }
-        Instant end=now.minusSeconds(900).truncatedTo(ChronoUnit.HOURS), start=end.minusSeconds(86400);
         long ok=sections.values().stream().filter(s->s.status().equals("OK")).count();
-        cached=new CloudflareMonitoringResponse(ok==0?"UNAVAILABLE":ok==sections.size()?"OK":"PARTIAL",now,start,end,
+        cached=new CloudflareMonitoringResponse(ok==0?"UNAVAILABLE":ok==sections.size()?"OK":"PARTIAL",oldestCheck,start,end,
                 Collections.unmodifiableMap(sections));
         return cached;
     }
@@ -61,10 +78,14 @@ public class CloudflareMonitoringService {
         return loadSection(key, clock.instant());
     }
     private CloudflareMonitoringResponse loadSection(String key, Instant now) {
-        synchronized (sectionLocks.computeIfAbsent(key, ignored -> new Object())) {
+        var lock = sectionLocks.computeIfAbsent(key, ignored -> new ReentrantLock());
+        lock.lock();
+        try {
             var previous = sectionCache.get(key);
-            Instant end=now.minusSeconds(900).truncatedTo(ChronoUnit.HOURS), start=end.minusSeconds(86400);
-            if (previous != null && previous.end().equals(end) && now.isBefore(previous.checkedAt().plusSeconds(cacheSeconds))) return previous;
+            Instant end=windowEnd(now), start=end.minusSeconds(86400);
+            boolean hit = previous != null && previous.end().equals(end) && now.isBefore(previous.checkedAt().plusSeconds(cacheSeconds));
+            UsageTimings.cache("monitor",key,hit);
+            if (hit) return previous;
             Supplier<?> query = switch (key) {
                 case "r2" -> () -> r2(client.queryMonitor(MonitorDataset.R2_HOURS,start.minusSeconds(86400),end),start,end);
                 case "writes" -> () -> writes(client.queryCacheWrites(bucket,start,end),bucket);
@@ -72,15 +93,37 @@ public class CloudflareMonitoringService {
                 case "d1" -> () -> databases(client.queryMonitor(MonitorDataset.D1_HEALTH,start,end));
                 case "storage" -> () -> storage(client.queryDataset(Dataset.D1_STORAGE,start.minusSeconds(86400),end),start);
                 case "traffic" -> () -> traffic(client.queryTraffic(domain,start,end),domain);
-                case "objects" -> () -> objects(client.queryDataset(Dataset.DO_REQUESTS,start,end),client.queryDataset(Dataset.DO_TIME,start,end));
+                case "objects" -> () -> queryObjects(start,end);
                 case "refresh" -> () -> refreshRuns(client.queryRefreshRuns());
                 default -> throw new IllegalArgumentException("Unknown monitoring section");
             };
-            Section<?> section = enabled && client.isConfigured() ? read(query) : unavailable();
+            Section<?> section = enabled && client.isConfigured() ? read(() -> UsageTimings.measure("monitor",key,query)) : unavailable();
             if (key.equals("refresh")) section = refreshSection(section);
             var result = new CloudflareMonitoringResponse(section.status(),now,start,end,Map.of(key,section));
-            sectionCache.put(key,result);
+            // An aggregate call captured before the cutoff can reach this lock after a newer panel.
+            if (previous == null || !previous.end().isAfter(end)) sectionCache.put(key,result);
             return result;
+        } finally {
+            lock.unlock();
+        }
+    }
+    private ObjectHealth queryObjects(Instant start, Instant end) {
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var completed = new ExecutorCompletionService<JsonNode>(executor);
+            var requests = completed.submit(() -> client.queryDataset(Dataset.DO_REQUESTS,start,end));
+            var periodic = completed.submit(() -> client.queryDataset(Dataset.DO_TIME,start,end));
+            try {
+                // Both sources are required. A failed source cancels its outstanding peer.
+                completed.take().get();
+                completed.take().get();
+                return objects(requests.resultNow(), periodic.resultNow());
+            } catch (InterruptedException error) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException(error);
+            } catch (ExecutionException error) {
+                executor.shutdownNow();
+                throw new IllegalStateException(error);
+            }
         }
     }
     private Section<?> refreshSection(Section<?> section) {

@@ -10,6 +10,8 @@ import java.security.*;
 import java.security.spec.PKCS8EncodedKeySpec;
 import java.time.*;
 import java.util.*;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.*;
@@ -30,8 +32,8 @@ public class GoogleUsageClient {
     private final Map<String, String> filters;
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3))
             .followRedirects(HttpClient.Redirect.NEVER).build();
-    private String token;
-    private Instant tokenExpires = Instant.EPOCH;
+    private FutureTask<String> tokenRequest;
+    private volatile Instant tokenExpires = Instant.EPOCH;
 
     public GoogleUsageClient(ObjectMapper mapper,
             @Value("${api-usage.google.project-id:}") String project,
@@ -111,9 +113,28 @@ public class GoogleUsageClient {
         }
         return sum;
     }
-    private synchronized String accessToken() throws Exception {
+    private String accessToken() throws Exception {
+        FutureTask<String> shared;
+        synchronized (this) {
+            if (tokenRequest == null || (tokenRequest.isDone() && !Instant.now().isBefore(tokenExpires))) {
+                tokenRequest = new FutureTask<>(this::fetchToken);
+            }
+            shared = tokenRequest;
+        }
+        // Only one caller executes OAuth. The others await it without pinning Java 21 carriers.
+        shared.run();
+        try {
+            return shared.get();
+        } catch (ExecutionException failure) {
+            // Never retain credential errors or clear a later retry.
+            synchronized (this) {
+                if (tokenRequest == shared) tokenRequest = null;
+            }
+            throw failure;
+        }
+    }
+    private String fetchToken() throws Exception {
         Instant now = Instant.now();
-        if (token != null && now.isBefore(tokenExpires)) return token;
         JsonNode credentials;
         if (!credentialFile.isBlank()) {
             Path path = Path.of(credentialFile);
@@ -140,7 +161,7 @@ public class GoogleUsageClient {
                 .POST(HttpRequest.BodyPublishers.ofString("grant_type=" + encode("urn:ietf:params:oauth:grant-type:jwt-bearer")
                         + "&assertion=" + encode(assertion))).build();
         JsonNode response = send(request);
-        token = response.path("access_token").asText();
+        String token = response.path("access_token").asText();
         if (token.isBlank()) throw new IllegalStateException("OAuth unavailable");
         tokenExpires = now.plusSeconds(Math.max(1, response.path("expires_in").asLong(3600) - 120));
         return token;

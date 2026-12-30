@@ -41,7 +41,8 @@ public final class OriginBotPreviewServer {
         var data = mapper.readTree(Files.readAllBytes(snapshot));
         Clock clock = Clock.fixed(Instant.parse(data.path("generatedAt").asText()), ZoneOffset.UTC);
         var bots = new OriginBotService("snapshot-only", clock) {
-            @Override protected tools.jackson.databind.JsonNode loadExport() { return data; }
+            private final Snapshot preview = validate(data);
+            @Override Snapshot currentSnapshot() { return preview; }
         };
         if (!bots.report("7d", null, null).status().equals("OK")) throw new IllegalArgumentException("Invalid aggregate snapshot");
         int port = args.length > 0 ? Integer.parseInt(args[0]) : 8196;

@@ -5,6 +5,9 @@ import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
 import java.time.*;
 import java.util.*;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
 
@@ -110,6 +113,80 @@ class ApiUsageTest {
         clock.time = Instant.parse("2026-10-01T08:00:00Z");
         var nextMonth = service(subject.report(),"google-places");
         assertThat(nextMonth.status()).isEqualTo("error"); assertThat(nextMonth.metrics().getFirst().used()).isNull();
+    }
+    @Test void providersOverlapButConcurrentReportsShareOneOrderedResult() throws Exception {
+        var subject = subject(Clock.fixed(now, ZoneOffset.UTC));
+        var reading = new CountDownLatch(2);
+        var release = new CountDownLatch(1);
+        var secondStarted = new CountDownLatch(1);
+        when(reader.read(anyString())).thenAnswer(call -> {
+            String id = call.getArgument(0);
+            if (id.equals("naver") || id.equals("google-maps")) {
+                reading.countDown();
+                if (!release.await(10, TimeUnit.SECONDS)) throw new AssertionError("Provider not released");
+            }
+            return null;
+        });
+        try (var callers = Executors.newFixedThreadPool(2)) {
+            var first = callers.submit(subject::report);
+            try {
+                assertThat(reading.await(5, TimeUnit.SECONDS)).isTrue();
+                var second = callers.submit(() -> {
+                    secondStarted.countDown();
+                    return subject.report();
+                });
+                assertThat(secondStarted.await(5, TimeUnit.SECONDS)).isTrue();
+                release.countDown();
+                var report = first.get(5, TimeUnit.SECONDS);
+                assertThat(second.get(5, TimeUnit.SECONDS)).isSameAs(report);
+                assertThat(report.services()).extracting(ServiceUsage::definition)
+                        .containsExactlyElementsOf(catalog.get().services());
+            } finally {
+                release.countDown();
+            }
+        }
+        for (var definition : catalog.get().services()) {
+            if (definition.active()) verify(reader).read(definition.id());
+        }
+    }
+    @Test void aFailedReadKeepsOnlyItsOwnPreviousValuesWhileOtherServicesRefresh() throws Exception {
+        var clock = new MutableClock(now);
+        var subject = subject(clock);
+        when(reader.read("google-maps")).thenReturn(sample("2026-09", now, Map.of("maps-sdk", new Counter(12, null))))
+                .thenThrow(new IllegalStateException("sensitive error"));
+        when(reader.read("naver")).thenReturn(sample("2026-09", now, Map.of("naver-map", new Counter(7, null))))
+                .thenReturn(sample("2026-09", now.plusSeconds(300), Map.of("naver-map", new Counter(9, null))));
+        var first = subject.report();
+        clock.time = now.plusSeconds(299);
+        assertThat(subject.report()).isSameAs(first);
+        clock.time = now.plusSeconds(300);
+        var second = subject.report();
+        assertThat(service(second,"google-maps").status()).isEqualTo("stale");
+        assertThat(service(second,"google-maps").asOf()).isEqualTo(now);
+        assertThat(service(second,"google-maps").metrics().getFirst().used()).isEqualTo(12L);
+        assertThat(service(second,"google-maps").message()).doesNotContain("sensitive");
+        assertThat(service(second,"naver").asOf()).isEqualTo(clock.time);
+        assertThat(service(second,"naver").metrics().stream()
+                .filter(metric -> metric.definition().id().equals("naver-map")).findFirst().orElseThrow().used()).isEqualTo(9L);
+    }
+    @Test void evenAFreshReportExpiresAtEachProvidersLocalMonthBoundary() throws Exception {
+        for (String id : List.of("naver", "google-maps")) {
+            var midnight = Instant.parse(id.equals("naver") ? "2026-09-30T15:00:00Z" : "2026-10-01T07:00:00Z");
+            var clock = new MutableClock(midnight.minusSeconds(2));
+            var subject = subject(clock);
+            String metric = id.equals("naver") ? "naver-map" : "maps-sdk";
+            when(reader.read(id)).thenReturn(sample("2026-09", clock.time, Map.of(metric, new Counter(23, null))))
+                    .thenThrow(new IllegalStateException());
+            var first = subject.report();
+            assertThat(service(first,id).periodEnd()).isEqualTo(midnight);
+            clock.time = midnight.minusSeconds(1);
+            assertThat(subject.report()).isSameAs(first);
+            clock.time = midnight;
+            var next = service(subject.report(),id);
+            assertThat(next.periodStart()).isEqualTo(midnight);
+            assertThat(next.status()).isEqualTo("error");
+            assertThat(next.metrics()).allSatisfy(value -> assertThat(value.used()).isNull());
+        }
     }
     @Test void emptyGoogleSeriesIsUnknownButObservedZeroIsZero() {
         var empty = mapper.readTree("{\"timeSeries\":[]}");

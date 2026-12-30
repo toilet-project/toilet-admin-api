@@ -29,6 +29,10 @@ public record CloudflareUsageResponse(
                 dashboardUrl, workersRequests, d1RowsRead, r2StorageBytes, message,
                 List.of(), List.of(), List.of(), null, checkedAt);
     }
+    // Home needs only four quota readings, not a partial estimate of the account's charges.
+    public record HomeUsage(boolean available, String planLabel, Instant checkedAt, Instant lastSuccessfulAt,
+            Instant usagePeriodStart, Instant usagePeriodEnd, String message, List<HomeMetric> metrics) { }
+    public record HomeMetric(String id, String label, Double used, double included, String status) { }
     public record CostMetric(String id, String label, String service, Double used, double included,
             String unit, String status, String periodKind, Double estimatedOverageUsd,
             Double projectedUsage, Double projectedOverageUsd, String rateLabel, String note,

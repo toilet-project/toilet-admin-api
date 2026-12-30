@@ -80,7 +80,7 @@ async function workspace({delayedPath, delayJson = false, delayedStatus = 200, a
     clearTimeout(id) { timers.delete(id) },
     fetch: async (url, options) => {
       const pathname = new URL(url, 'https://admin.geupddong.com').pathname
-      requests.push({pathname, signal: options?.signal})
+      requests.push({pathname, query: new URL(url, 'https://admin.geupddong.com').searchParams, signal: options?.signal})
       const isDelayed = pathname === delayedPath && !delayUsed
       if (isDelayed) delayUsed = true
       if (isDelayed && !delayJson) await delay
@@ -128,6 +128,9 @@ test('loaded home continues to render data and permits navigation', async () => 
   const view = await workspace()
   await view.finished()
   assert.match(view.elements.get('home-status').textContent, /최신 상태/)
+  assert.equal(view.requests.find(request => request.pathname.endsWith('/cloudflare/usage')).query.get('view'), 'home')
+  assert.equal(view.elements.get('analytics-active-users').textContent, '—')
+  assert.equal(view.elements.get('analytics-realtime-users').textContent, '—')
   assert.equal(view.elements.get('refresh').disabled, false)
   assert.equal(view.elements.get('auth-shell').hidden, true)
   assert.equal(view.timers.size, 1, 'Host polling is scheduled while home is active')

@@ -10,6 +10,7 @@
     return at < end ? new Date(at).toISOString() : null
   }
   function assess(usage, report, budget, {usagePending=false,monitoringPending=false,states={}}={}) {
+    if (states.usage?.status === 'error') usage = null
     const alerts = []
     const add = (id, title, detail, tab='overview', level='warn') => alerts.push({id,title,detail,tab,level})
     for (const m of usage?.metrics || []) {
@@ -60,11 +61,16 @@
     function publish() { onChange(bundle,states) }
     async function load(keys=Object.keys(endpoints)) {
       const selected=keys.filter(key=>endpoints[key]&&states[key].status!=='loading')
+      // The end date is inclusive. Do not carry the previous bill into a new cycle.
+      if (selected.includes('usage') && Date.now() >= Date.parse(bundle.usage?.usagePeriodEnd) + 864e5) delete bundle.usage
       for(const key of selected) states[key]={...states[key],status:'loading',message:null}
       publish()
       await Promise.allSettled(selected.map(async key=>{
         try {
           const response=await fetchJson(endpoints[key])
+          if (key==='usage' && response.usagePeriodStart && bundle.usage?.usagePeriodStart !== response.usagePeriodStart) {
+            delete bundle.usage
+          }
           const section=sectionKeys.includes(key)?response.sections?.[key]:null
           if ((sectionKeys.includes(key) && section?.status!=='OK') || ['UNAVAILABLE','ERROR','DISABLED'].includes(response.status)) {
             throw new Error(section?.message||response.message||'현재 값을 확인할 수 없습니다.')

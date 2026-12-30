@@ -36,10 +36,54 @@ public class ServiceAnalyticsService {
         this.clock = clock;
     }
 
-    public ServiceAnalyticsReportResponse overview() {
-        AnalyticsDateRange today = AnalyticsDateRange.resolve("today", null, null);
-        ServiceAnalyticsReportResponse report = report(today);
-        return report.withRealtime(realtime().data());
+    // The home has one shared, parameterless query. Only coalesce healthy results within the same KST day.
+    private ServiceAnalyticsReportResponse cachedOverview;
+
+    public synchronized ServiceAnalyticsReportResponse overview() {
+        Instant now = clock.instant();
+        LocalDate today = now.atZone(SEOUL).toLocalDate();
+        if (cachedOverview != null && now.isBefore(cachedOverview.fetchedAt().plusSeconds(15))
+                && today.equals(cachedOverview.fetchedAt().atZone(SEOUL).toLocalDate())) {
+            return cachedOverview;
+        }
+        try {
+            if (!repository.schemaReady()) return ServiceAnalyticsReportResponse.unavailable(
+                    "NOT_CONFIGURED", "today", now, "자체 분석 저장소 배포를 기다리고 있습니다.").withRealtime(null);
+
+            var days = repository.overviewDays(today.minusDays(6), today);
+            var current = days.stream().filter(day -> today.equals(day.date())).findFirst().orElse(null);
+            var previous = days.stream().filter(day -> today.minusDays(1).equals(day.date()))
+                    .map(ServiceAnalyticsRepository.Day::metrics).findFirst().orElse(null);
+            // Preserve gaps. A missing daily row does not mean zero visitors.
+            var trend = days.stream().map(day -> {
+                var metrics = day.metrics();
+                return new TrendPoint(day.date().toString(), metrics.activeUsers(), metrics.newUsers(),
+                        metrics.sessions(), metrics.views(), metrics.keyEvents());
+            }).toList();
+            RealtimeMetrics live;
+            try {
+                live = repository.realtime(now.minus(Duration.ofMinutes(30)));
+            } catch (RuntimeException unavailable) {
+                live = null;
+            }
+            var data = new AnalyticsData(current == null ? null : current.metrics(), previous,
+                    current == null || previous == null ? null : change(current.metrics().activeUsers(), previous.activeUsers()),
+                    live, trend,
+                    current == null ? List.of() : repository.dimensions("PAGE", today, today, 1),
+                    current == null ? List.of() : repository.dimensions("CHANNEL", today, today, 1),
+                    List.of(), List.of(), List.of(), List.of(), List.of(), List.of(), List.of());
+            Instant calculated = current == null ? null : current.calculatedAt();
+            String status = current == null ? "WAITING_FOR_DATA" : freshness(calculated, now);
+            String message = current == null ? "오늘 집계를 기다리고 있습니다."
+                    : live == null ? "실시간 이용자 수를 확인하지 못했습니다." : "한국 시간 기준입니다.";
+            var result = new ServiceAnalyticsReportResponse(true, status, "today", now, calculated,
+                    "STALE".equals(status), message, data);
+            if (live != null && "UP".equals(status)) cachedOverview = result;
+            return result;
+        } catch (RuntimeException unavailable) {
+            return ServiceAnalyticsReportResponse.unavailable("QUERY_ERROR", "today", now,
+                    "이용 현황을 조회하지 못했습니다.").withRealtime(null);
+        }
     }
 
     public ServiceAnalyticsReportResponse report(AnalyticsDateRange range) {

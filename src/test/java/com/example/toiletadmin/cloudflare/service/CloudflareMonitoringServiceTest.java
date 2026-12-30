@@ -3,6 +3,7 @@ package com.example.toiletadmin.cloudflare.service;
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
 import static org.mockito.ArgumentMatchers.*;
+import com.example.toiletadmin.cloudflare.dto.CloudflareMonitoringResponse.ObjectHealth;
 import com.example.toiletadmin.cloudflare.service.CloudflareAnalyticsClient.Dataset;
 import java.time.*;
 import java.util.*;
@@ -103,6 +104,87 @@ class CloudflareMonitoringServiceTest {
         assertThat(svc.getMonitoring()).isSameAs(r);
         verify(client,times(3)).queryMonitor(any(),any(),any());
         verify(client,times(3)).queryDataset(any(),any(),any());
+    }
+    @Test void objectInputsOverlapAndStayInTheirOwnRoles() {
+        var client=mock(CloudflareAnalyticsClient.class);
+        when(client.isConfigured()).thenReturn(true);
+        var bothStarted = new CountDownLatch(2);
+        when(client.queryDataset(any(),eq(start),eq(end))).thenAnswer(call -> {
+            bothStarted.countDown();
+            if (!bothStarted.await(5,TimeUnit.SECONDS)) throw new AssertionError("Serial queries");
+            return call.getArgument(0) == Dataset.DO_REQUESTS
+                    ? json.readTree("""
+                      [{"sum":{"requests":50,"errors":2}}]
+                      """)
+                    : json.readTree("""
+                      [{"sum":{"exceededCpuErrors":3,"exceededMemoryErrors":4,"fatalInternalErrors":5}}]
+                      """);
+        });
+        var svc=new CloudflareMonitoringService(client,true,300,"example.test","bucket",Clock.fixed(end.plusSeconds(1800),ZoneOffset.UTC));
+        var result=svc.getSection("objects");
+        assertThat(result.sections().get("objects").data()).isEqualTo(new ObjectHealth(50,2,3,4,5));
+        assertThat(svc.getSection("objects")).isSameAs(result);
+        verify(client).queryDataset(Dataset.DO_REQUESTS,start,end);
+        verify(client).queryDataset(Dataset.DO_TIME,start,end);
+    }
+    @Test void oneObjectFailureCancelsTheOtherReadAndKeepsOtherPanelsAvailable() throws Exception {
+        var client=mock(CloudflareAnalyticsClient.class);
+        when(client.isConfigured()).thenReturn(true);
+        var started = new CountDownLatch(1);
+        var interrupted = new CountDownLatch(1);
+        when(client.queryDataset(Dataset.DO_REQUESTS,start,end)).thenAnswer(call -> {
+            started.countDown();
+            try { new CountDownLatch(1).await(5,TimeUnit.SECONDS); }
+            catch (InterruptedException ex) { interrupted.countDown(); throw ex; }
+            return json.readTree("[]");
+        });
+        when(client.queryDataset(Dataset.DO_TIME,start,end)).thenAnswer(call -> {
+            if (!started.await(5,TimeUnit.SECONDS)) throw new AssertionError("Peer did not start");
+            throw new IllegalStateException("private failure");
+        });
+        when(client.queryMonitor(any(),any(),any())).thenReturn(json.readTree("[]"));
+        var svc=new CloudflareMonitoringService(client,true,300,"example.test","bucket",Clock.fixed(end.plusSeconds(1800),ZoneOffset.UTC));
+        var result=svc.getMonitoring();
+        assertThat(interrupted.getCount()).isZero();
+        assertThat(result.sections().get("objects").status()).isEqualTo("UNAVAILABLE");
+        assertThat(result.sections().get("objects").data()).isNull();
+        assertThat(result.sections().get("r2").status()).isEqualTo("OK");
+        assertThat(json.writeValueAsString(result)).doesNotContain("private failure");
+    }
+    @Test void aggregateExpiresWhenItsFirstCachedPanelExpires() throws Exception {
+        var client=mock(CloudflareAnalyticsClient.class);
+        when(client.isConfigured()).thenReturn(true);
+        when(client.queryTraffic(anyString(),any(),any())).thenReturn(json.readTree("[]")).thenThrow(new IllegalStateException());
+        var clock=mock(Clock.class);
+        var first=end.plusSeconds(1800);
+        when(clock.instant()).thenReturn(first,first.plusSeconds(299),first.plusSeconds(300));
+        var svc=new CloudflareMonitoringService(client,true,300,"example.test","bucket",clock);
+        assertThat(svc.getSection("traffic").status()).isEqualTo("OK");
+        var report=svc.getMonitoring();
+        assertThat(report.checkedAt()).isEqualTo(first);
+        assertThat(report.sections().get("traffic").status()).isEqualTo("OK");
+        assertThat(svc.getMonitoring().sections().get("traffic").status()).isEqualTo("UNAVAILABLE");
+        verify(client,times(2)).queryTraffic("example.test",start,end);
+        verify(client,times(3)).queryMonitor(any(),any(),any());
+    }
+    @Test void aggregateChangesWindowAtQuarterPastAndLateOldReadCannotReplaceNewPanel() throws Exception {
+        var client=mock(CloudflareAnalyticsClient.class);
+        when(client.isConfigured()).thenReturn(true);
+        when(client.queryTraffic(anyString(),any(),any())).thenReturn(json.readTree("[]"));
+        var clock=mock(Clock.class);
+        var before=end.plusSeconds(4499);
+        var after=before.plusSeconds(1);
+        when(clock.instant()).thenReturn(before,after,after,before,after);
+        var svc=new CloudflareMonitoringService(client,true,300,"example.test","bucket",clock);
+        assertThat(svc.getMonitoring().end()).isEqualTo(end);
+        var newest=svc.getSection("traffic");
+        assertThat(newest.end()).isEqualTo(end.plusSeconds(3600));
+        var report=svc.getMonitoring();
+        assertThat(report.end()).isEqualTo(newest.end());
+        assertThat(report.sections().get("traffic")).isSameAs(newest.sections().get("traffic"));
+        assertThat(svc.getSection("traffic").end()).isEqualTo(end);
+        assertThat(svc.getSection("traffic")).isSameAs(newest);
+        verify(client).queryTraffic("example.test",start.plusSeconds(3600),end.plusSeconds(3600));
     }
     @Test void disabledOrMalformedDataNeverBecomesHealthyZero() throws Exception {
         var client=mock(CloudflareAnalyticsClient.class);

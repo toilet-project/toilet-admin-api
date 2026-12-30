@@ -6,7 +6,7 @@ import {setImmediate as tick} from 'node:timers/promises'
 
 const read = file => readFileSync(new URL('../src/main/resources/static/' + file, import.meta.url), 'utf8')
 const source = read('translation-review.js')
-const item = {toiletId:37, name:'<시설>', state:'REVIEW', reasonLabel:'이전 검토 · 원인 미기록',
+const item = {toiletId:37, name:'<시설>', state:'REVIEW', reasonCode:'REVIEW', reasonLabel:'이전 검토 · 원인 미기록',
   observedLabel:'주소 없음', locales:[{locale:'en', hasName:true, hasAddress:false, status:'NAME_ONLY'}]}
 const report = {items:[item], page:0, total:6, totalPages:2, summary:{review:2, pending:4, total:6}}
 async function visit(authorized=true) {
@@ -49,6 +49,9 @@ test('only authenticated reads, escaped content and stale request cancellation',
   await tick()
   assert.match(el('#tr-detail').innerHTML,/&lt;시설&gt;/)
   assert.match(el('#tr-detail').innerHTML,/직접 검토/)
+  assert.match(el('#tr-rows').innerHTML,/주소 없음/)
+  assert.doesNotMatch(el('#tr-rows').innerHTML,/원인 미기록/)
+  assert.match(el('#tr-detail').innerHTML,/원인 미기록/)
   assert.equal(el('PENDING-count').textContent,'4')
   void el('#tr-next').onclick()
   assert.match(calls[1].url,/page=1/)

@@ -17,12 +17,22 @@
     return '<span class="tr-tag waiting">처리 대기</span>'
   }
 
+  // Older reviews have no diagnostic code. Show what is missing now without
+  // attributing a historic failure to a guessed cause.
+  function summary(item) {
+    if (item.reasonCode === 'AUTO_ADDR_V2') return '영문 확인 후 일본어·간체 보완'
+    if (item.reasonCode === 'REVIEW' || item.reasonCode === 'REVIEW_UNKNOWN') {
+      return item.observedLabel || item.reasonLabel
+    }
+    return item.reasonLabel
+  }
+
   function row(item, index) {
     const completed = item.locales.filter(locale => locale.status === 'COMPLETE').length
     const address = item.roadAddress || item.jibunAddress || '주소 없음'
     return `<button type="button" class="tr-columns tr-row" data-index="${index}" aria-pressed="false" aria-controls="tr-detail">
       <span><strong>${esc(item.name || '이름 없음')}</strong><small>${esc(address)}</small></span>
-      <span>${label(item)}<small>${esc(item.reasonCode === 'AUTO_ADDR_V2' ? item.observedLabel || item.reasonLabel : item.reasonLabel)}</small></span>
+      <span>${label(item)}<small>${esc(summary(item))}</small></span>
       <span class="tr-ratio">${completed} / ${item.locales.length}</span>
     </button>`
   }
@@ -44,10 +54,11 @@
       <div>${label(item)}<span>시설 ID ${esc(item.toiletId)}</span></div>
       <h2>${esc(item.name || '이름 없음')}</h2>
       <p>${esc(item.roadAddress || item.jibunAddress || '주소 없음')}</p>
-      ${item.roadAddress && item.jibunAddress ? `<p>지번 · ${esc(item.jibunAddress)}</p>` : ''}
+      ${item.roadAddress && item.jibunAddress && item.roadAddress !== item.jibunAddress ? `<p>지번 · ${esc(item.jibunAddress)}</p>` : ''}
       </div>
-      <div class="tr-reason"><strong>${esc(item.reasonLabel)}</strong>
-        ${item.observedLabel && item.observedLabel !== item.reasonLabel ? `<p>${esc(item.observedLabel)}</p>` : ''}
+      <div class="tr-reason"><strong>${esc(summary(item))}</strong>
+        ${summary(item) !== item.reasonLabel ? `<p>${esc(item.reasonLabel)}</p>` : ''}
+        ${item.observedLabel && item.observedLabel !== summary(item) ? `<p>${esc(item.observedLabel)}</p>` : ''}
       </div>
       <h3>언어별 번역 현황</h3>
       <table aria-label="언어별 시설명과 주소 번역"><thead><tr><th>언어</th><th>시설명</th><th>주소</th><th>상태</th></tr></thead>

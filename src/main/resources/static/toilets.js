@@ -22,6 +22,8 @@ let detailSequence = 0
 let suggestionSequence = 0
 let mapSequence = 0
 let listAbort = null
+let detailAbort = null
+let regionAbort = null
 let suggestionAbort = null
 let mapAbort = null
 let searchTimer = null
@@ -49,14 +51,14 @@ const fieldGroups = [
     ['roadAddress','도로명주소','textarea',255], ['jibunAddress','지번주소','textarea',255],
     ['latitude','위도','coordinate',null], ['longitude','경도','coordinate',null]
   ]},
-  { title:'시설 수', fields:[
+  { title:'시설 수', collapsible:true, fields:[
     ['maleToiletCount','남성 대변기','number'], ['maleUrinalCount','남성 소변기','number'],
     ['maleDisabledToiletCount','남성 장애인 대변기','number'], ['maleDisabledUrinalCount','남성 장애인 소변기','number'],
     ['maleChildToiletCount','남성 어린이 대변기','number'], ['maleChildUrinalCount','남성 어린이 소변기','number'],
     ['femaleToiletCount','여성 대변기','number'], ['femaleDisabledToiletCount','여성 장애인 대변기','number'],
     ['femaleChildToiletCount','여성 어린이 대변기','number']
   ]},
-  { title:'안전·편의', fields:[
+  { title:'안전·편의', collapsible:true, fields:[
     ['hasEmergencyBell','비상벨','text',10], ['emergencyBellLocation','비상벨 위치','text',100],
     ['hasCctv','CCTV','text',10], ['hasDiaperTable','기저귀 교환대','text',10],
     ['diaperTableLocation','교환대 위치','text',100]
@@ -232,6 +234,8 @@ async function loadList(targetPage = 0) {
   listAbort?.abort()
   listAbort = new AbortController()
   const status = $('toilet-status')
+  status.classList.remove('is-error')
+  $('toilet-list').setAttribute('aria-busy', 'true')
   status.querySelector('span').textContent = '검색 결과를 불러오는 중입니다.'
   try {
     let data
@@ -258,13 +262,14 @@ async function loadList(targetPage = 0) {
     status.querySelector('span').textContent = data.totalElements
       ? `${number(data.totalElements)}개 시설 · ${data.page + 1}페이지`
       : '검색 조건에 맞는 화장실이 없습니다.'
-    if (selectedId && !selectedDetail) void loadDetail(selectedId)
+    return true
   } catch (error) {
     if (error.name === 'AbortError' || sequence !== listSequence) return
-    listData = { items:[], page:0, totalPages:0, totalElements:0 }
-    renderList()
-    status.querySelector('span').textContent = error.message
+    if (!listData.items.length) $('toilet-list').replaceChildren()
+    status.querySelector('span').textContent = error.message + (listData.items.length ? ' 이전 목록을 표시합니다.' : '')
     status.classList.add('is-error')
+  } finally {
+    if (sequence === listSequence) $('toilet-list').setAttribute('aria-busy', 'false')
   }
 }
 
@@ -322,13 +327,16 @@ function renderSuggestions(items) {
       button.setAttribute('role', 'option')
       button.innerHTML = `<span><strong>${escapeHtml(item.name)}</strong><small>${escapeHtml(item.address)}</small></span><i>ID ${item.id}</i>`
       button.addEventListener('click', () => {
+        if (saving || (selectedId !== item.id && !canDiscardToilet())) return
+        window.clearTimeout(searchTimer)
+        window.clearTimeout(suggestionTimer)
+        suggestionAbort?.abort()
+        ++suggestionSequence
         $('toilet-search').value = item.name
         $('toilet-search-clear').hidden = false
         closeSuggestions()
-        selectedId = item.id
-        selectedDetail = null
-        updateUrl(item.id)
-        void Promise.all([loadList(0), loadDetail(item.id)])
+        void loadList(0)
+        void selectToilet(item.id, true)
       })
       target.append(button)
     }
@@ -400,12 +408,15 @@ function bindSearch() {
 }
 
 async function loadRegions() {
+  if (regionAbort) return
+  regionAbort = new AbortController()
+  const {signal} = regionAbort
   try {
-    regions = await request('/api/admin/v1/toilets/regions')
+    regions = await request('/api/admin/v1/toilets/regions', { signal })
   } catch (error) {
     if (error.status !== 404) throw error
     legacyPreview = true
-    const batches = await Promise.all(legacySidoNames.map(name => legacyRequest(`/api/admin/v1/regions/options?keyword=${encodeURIComponent(name)}&limit=50`)))
+    const batches = await Promise.all(legacySidoNames.map(name => legacyRequest(`/api/admin/v1/regions/options?keyword=${encodeURIComponent(name)}&limit=50`, { signal })))
     regions = batches.flat().map(item => item.region)
   }
   if (!toiletPageActive) return
@@ -422,7 +433,21 @@ function populateSigungu() {
   sigungu.disabled = !sidoCode
 }
 
-async function selectToilet(id) {
+function canDiscardToilet() {
+  return !saving && (!changedKeys().length || window.confirm('저장하지 않은 화장실 수정 내용을 버리고 이동할까요?'))
+}
+function guardToilet(event) {
+  if (!canDiscardToilet()) event.preventDefault()
+}
+function warnToilet(event) {
+  if (saving || changedKeys().length) {
+    event.preventDefault()
+    event.returnValue = ''
+  }
+}
+async function selectToilet(id, confirmed = false) {
+  if (saving || (selectedId === id && (selectedDetail || detailAbort))) return
+  if (!confirmed && !canDiscardToilet()) return
   selectedId = id
   selectedDetail = null
   updateUrl(id)
@@ -432,21 +457,34 @@ async function selectToilet(id) {
 
 async function loadDetail(id) {
   const sequence = ++detailSequence
-  $('toilet-map-card').innerHTML = '<div class="toilet-empty is-map"><span>LOCATION</span><strong>위치를 불러오는 중입니다.</strong></div>'
-  $('toilet-editor-card').innerHTML = '<div class="toilet-empty"><span>DETAIL EDITOR</span><strong>시설 정보를 불러오는 중입니다.</strong></div>'
+  detailAbort?.abort()
+  detailAbort = new AbortController()
+  const {signal} = detailAbort
+  ++mapSequence
+  mapAbort?.abort()
+  $('toilet-map-card').innerHTML = '<div class="toilet-empty is-map"><strong>위치를 불러오는 중입니다.</strong><div class="admin-skeleton" aria-hidden="true"></div></div>'
+  $('toilet-editor-card').innerHTML = '<div class="toilet-empty"><strong>시설 정보를 불러오는 중입니다.</strong><div class="admin-skeleton" aria-hidden="true"></div></div>'
   try {
     let data
-    if (legacyPreview) {
+    if (!legacyPreview) {
+      try {
+        data = await request(`/api/admin/v1/toilets/${id}`, { signal })
+      } catch (error) {
+        if (error.status !== 404 || !window.location.pathname.startsWith('/preview')) throw error
+        legacyPreview = true
+      }
+    }
+    if (!data && legacyPreview) {
       const [editable, regionDetail] = await Promise.all([
-        legacyRequest(`/api/v1/toilets/${id}`),
-        legacyRequest(`/api/admin/v1/regions/${id}`)
+        legacyRequest(`/api/v1/toilets/${id}`, { signal }),
+        legacyRequest(`/api/admin/v1/regions/${id}`, { signal })
       ])
       data = {
         id, managementNumber:regionDetail.toilet?.managementNumber || null,
         visibilityStatus:'VISIBLE', coordinateSource:null, snapshotToken:'preview-read-only',
         region:legacyRegion(regionDetail.toilet || {}), editable
       }
-    } else data = await request(`/api/admin/v1/toilets/${id}`)
+    }
     if (sequence !== detailSequence || selectedId !== id) return
     selectedDetail = data
     renderList()
@@ -455,6 +493,8 @@ async function loadDetail(id) {
     if (sequence !== detailSequence) return
     $('toilet-map-card').innerHTML = `<div class="toilet-empty"><strong>${escapeHtml(error.message)}</strong></div>`
     $('toilet-editor-card').innerHTML = `<div class="toilet-empty"><strong>${escapeHtml(error.message)}</strong></div>`
+  } finally {
+    if (sequence === detailSequence) detailAbort = null
   }
 }
 
@@ -474,13 +514,31 @@ function inputMarkup(definition, editable) {
   return `<div class="toilet-compare-row"><label for="edit-${key}">${escapeHtml(label)}</label><span class="toilet-current-value" title="${escapeHtml(displayValue(value))}">${escapeHtml(displayValue(value))}</span>${control}</div>`
 }
 
+function editorGroupsMarkup(item, expanded) {
+  return fieldGroups.map(({ title, fields, collapsible }, i) => {
+    const id = 'toilet-section-' + i
+    const heading = `${escapeHtml(title)}<span class="toilet-section-changes" id="toilet-changes-${i}"></span>`
+    const rows = fields.map(field => inputMarkup(field, item)).join('')
+    const body = `<div class="toilet-compare-head"><span>항목</span><span>현재값</span><span>수정값</span></div>${rows}`
+    if (!collapsible) return `<section class="toilet-edit-section" id="${id}"><h3>${heading}</h3>${body}</section>`
+    return `<details class="toilet-edit-section" id="${id}"${expanded.includes(id) ? ' open' : ''}><summary>${heading}</summary>${body}</details>`
+  }).join('')
+}
+
 function renderDetail(detail) {
   const item = detail.editable
-  $('toilet-map-card').innerHTML = `<header class="toilet-card-head"><div><small>LOCATION</small><h2>${escapeHtml(item.name)}</h2></div><div class="toilet-card-actions"><button id="toilet-origin" class="secondary-button" type="button">기존 위치</button></div></header><form id="toilet-map-search-form" class="toilet-map-toolbar"><input id="toilet-map-search" type="search" autocomplete="off" placeholder="지도에서 장소나 주소 찾기"/><button type="submit">이동</button></form><div id="toilet-map" class="toilet-map"></div><footer class="toilet-map-foot"><span>지도를 누르거나 주황 핀을 움직여 수정 좌표를 지정합니다.</span><strong id="toilet-coordinate-status">${escapeHtml(coordinateText(item))}</strong></footer>`
-  const groups = fieldGroups.map(group => `<section class="toilet-edit-section"><h3>${escapeHtml(group.title)}</h3><div class="toilet-compare-head"><span>항목</span><span>현재값</span><span>수정값</span></div>${group.fields.map(field => inputMarkup(field, item)).join('')}</section>`).join('')
-  $('toilet-editor-card').innerHTML = `<header class="toilet-card-head"><div><small>DETAIL EDITOR</small><h2>${escapeHtml(item.name)}</h2></div><div class="toilet-editor-meta"><span>ID ${detail.id}</span><span>${escapeHtml(detail.managementNumber || '관리번호 없음')}</span><span>${escapeHtml(regionName(detail.region))}</span><span>${escapeHtml(detail.visibilityStatus)}</span></div></header><div class="toilet-editor-scroll">${groups}</div><footer class="toilet-save-bar"><p id="toilet-save-status">${legacyPreview ? '실데이터 프리뷰에서는 저장하지 않습니다.' : '변경된 항목이 없습니다.'}</p><div class="toilet-card-actions"><button id="toilet-reset-form" class="secondary-button" type="button" disabled>되돌리기</button><button id="toilet-save" type="button" disabled>${legacyPreview ? '프리뷰 저장 차단' : '변경 저장'}</button></div></footer>`
+  $('toilet-map-card').innerHTML = `<header class="toilet-card-head"><div><small>위치 확인</small><h2>${escapeHtml(item.name)}</h2></div><div class="toilet-card-actions"><button id="toilet-origin" class="secondary-button" type="button">기존 위치</button></div></header><form id="toilet-map-search-form" class="toilet-map-toolbar"><input id="toilet-map-search" type="search" autocomplete="off" placeholder="지도에서 장소나 주소 찾기"/><button type="submit">이동</button></form><div id="toilet-map" class="toilet-map"></div><footer class="toilet-map-foot"><span>지도를 누르거나 주황 핀을 움직여 수정 좌표를 지정합니다.</span><strong id="toilet-coordinate-status">${escapeHtml(coordinateText(item))}</strong></footer>`
+  const editor = $('toilet-editor-card')
+  const sameFacility = editor.dataset.facilityId === String(detail.id)
+  const expanded = sameFacility ? [...editor.querySelectorAll('details[open]')].map(group => group.id) : []
+  const scrollTop = sameFacility ? editor.querySelector('.toilet-editor-scroll')?.scrollTop || 0 : 0
+  editor.dataset.facilityId = String(detail.id)
+  editor.innerHTML = `<header class="toilet-card-head"><div><small>시설 정보 수정</small><h2>${escapeHtml(item.name)}</h2></div><div class="toilet-editor-meta"><span>ID ${detail.id}</span><span>${escapeHtml(detail.managementNumber || '관리번호 없음')}</span><span>${escapeHtml(regionName(detail.region))}</span><span>${escapeHtml(({VISIBLE:'공개', HIDDEN_DUPLICATE:'중복 숨김', HIDDEN_TEMPORARY:'임시 숨김'})[detail.visibilityStatus] || detail.visibilityStatus)}</span></div></header><div class="toilet-editor-scroll">${editorGroupsMarkup(item, expanded)}</div><footer class="toilet-save-bar"><p id="toilet-save-status">${legacyPreview ? '실데이터 프리뷰에서는 저장하지 않습니다.' : '변경된 항목이 없습니다.'}</p><div class="toilet-card-actions"><button id="toilet-reset-form" class="secondary-button" type="button" disabled>되돌리기</button><button id="toilet-save" type="button" disabled>${legacyPreview ? '프리뷰 저장 차단' : '변경 저장'}</button></div></footer>`
   document.querySelectorAll('#toilet-editor-card [data-field]').forEach(input => input.addEventListener('input', updateDirtyState))
-  $('toilet-reset-form').addEventListener('click', () => renderDetail(selectedDetail))
+  editor.querySelector('.toilet-editor-scroll').scrollTop = scrollTop
+  $('toilet-reset-form').addEventListener('click', () => {
+    if (window.confirm('수정한 모든 항목과 좌표를 처음 값으로 되돌릴까요?')) renderDetail(selectedDetail)
+  })
   $('toilet-save').addEventListener('click', () => void saveDetail())
   updateDirtyState()
   void drawMap(detail)
@@ -504,7 +562,9 @@ function changedKeys() {
   const current = collectEditable()
   return fieldDefinitions.map(field => field[0]).filter(key => {
     const left = selectedDetail.editable[key] == null || selectedDetail.editable[key] === '' ? null : selectedDetail.editable[key]
+    if ($('edit-' + key)?.validity?.badInput) return true
     const right = current[key]
+    if (left == null || right == null) return left !== right
     if (typeof left === 'number' || typeof right === 'number') return Number(left) !== Number(right)
     return left !== right
   })
@@ -514,6 +574,13 @@ function updateDirtyState() {
   const changed = changedKeys()
   const status = $('toilet-save-status')
   if (!status) return
+  fieldGroups.forEach((group, i) => {
+    const count = group.fields.filter(([key]) => changed.includes(key)).length
+    $('toilet-changes-' + i).textContent = count ? count + '개 변경' : ''
+    for (const [key] of group.fields) {
+      $('edit-' + key)?.closest('.toilet-compare-row').classList.toggle('has-change', changed.includes(key))
+    }
+  })
   status.textContent = legacyPreview
     ? (changed.length ? `${changed.length}개 수정값을 프리뷰 중입니다. 운영 데이터에는 반영되지 않습니다.` : '실데이터 프리뷰에서는 저장하지 않습니다.')
     : (changed.length ? `${changed.length}개 항목이 변경되었습니다.` : '변경된 항목이 없습니다.')
@@ -524,9 +591,22 @@ function updateDirtyState() {
 
 async function saveDetail() {
   if (legacyPreview) return
-  if (!selectedDetail || saving || !changedKeys().length) return
-  if (!window.confirm(`${selectedDetail.editable.name}의 변경 내용을 저장할까요?`)) return
+  if (!selectedDetail || saving) return
+  const invalid = $('toilet-editor-card').querySelector('[data-field]:invalid')
+  if (invalid) {
+    const section = invalid.closest('details')
+    if (section) section.open = true
+    invalid.reportValidity()
+    return
+  }
+  const changed = changedKeys()
+  if (!changed.length) return
+  const fields = changed.map(key => fieldDefinitions.find(field => field[0] === key)[1])
+  if (!window.confirm(`${selectedDetail.editable.name}의 변경 항목 ${fields.length}개를 저장할까요?\n\n${fields.join(' · ')}`)) return
   saving = true
+  const cards = [$('toilet-editor-card').querySelector('.toilet-editor-scroll'), $('toilet-map-card')]
+  cards.forEach(node => { node.inert = true })
+  let failure
   updateDirtyState()
   $('toilet-save-status').textContent = '변경 내용을 저장하는 중입니다.'
   try {
@@ -534,17 +614,20 @@ async function saveDetail() {
       method:'PUT', headers:{ 'Content-Type':'application/json' },
       body:JSON.stringify({ snapshotToken:selectedDetail.snapshotToken, editable:collectEditable() })
     })
+    if (!toiletPageActive) return
     selectedDetail = updated
     suggestionCache.clear()
     renderDetail(updated)
-    await loadList(page)
-    $('toilet-status').querySelector('span').textContent = `${updated.editable.name}의 변경 내용을 저장했습니다.`
+    void loadList(page)
   } catch (error) {
-    $('toilet-save-status').textContent = error.message
-    $('toilet-save-status').classList.add('is-dirty')
+    failure = error.message
   } finally {
     saving = false
-    updateDirtyState()
+    cards.forEach(node => { node.inert = false })
+    if (toiletPageActive) {
+      updateDirtyState()
+      $('toilet-save-status').textContent = failure || '변경 내용을 저장했습니다.'
+    }
   }
 }
 
@@ -615,6 +698,7 @@ function nearbyMarkerOverlay(map, K, toilet, sequence, showName) {
 
 async function loadNearbyMarkers(map, K, sequence, activeId, markers) {
   if (sequence !== mapSequence) return
+  mapAbort?.abort()
   if (map.getLevel() > 6) {
     markers.splice(0).forEach(marker => marker.setMap(null))
     return
@@ -627,11 +711,11 @@ async function loadNearbyMarkers(map, K, sequence, activeId, markers) {
     westLng:southWest.getLng().toFixed(7), eastLng:northEast.getLng().toFixed(7),
     zoom:String(map.getLevel()), includeList:'true'
   })
-  mapAbort?.abort()
   mapAbort = new AbortController()
+  const { signal } = mapAbort
   try {
-    const data = await request(`/api/v1/toilets?${query}`, { signal:mapAbort.signal })
-    if (sequence !== mapSequence) return
+    const data = await request(`/api/v1/toilets?${query}`, { signal })
+    if (sequence !== mapSequence || signal.aborted) return
     markers.splice(0).forEach(marker => marker.setMap(null))
     const showName = map.getLevel() <= 4
     for (const toilet of data.toilets || []) {
@@ -667,15 +751,17 @@ async function drawMap(detail) {
     editMarker.setZIndex(20)
     const geocoder = new K.services.Geocoder()
 
+    let coordinateGeneration = 0
     const setCoordinate = (position, lookup = true) => {
-      if (sequence !== mapSequence || selectedId !== detail.id) return
+      if (sequence !== mapSequence || selectedId !== detail.id || saving) return
+      const generation = ++coordinateGeneration
       editMarker.setPosition(position); editMarker.setMap(map); editMarker.setZIndex(20)
       $('edit-latitude').value = position.getLat().toFixed(7)
       $('edit-longitude').value = position.getLng().toFixed(7)
       $('toilet-coordinate-status').textContent = `${position.getLat().toFixed(7)}, ${position.getLng().toFixed(7)}`
       updateDirtyState()
       if (lookup) geocoder.coord2Address(position.getLng(), position.getLat(), (rows, status) => {
-        if (sequence !== mapSequence || status !== K.services.Status.OK) return
+        if (sequence !== mapSequence || generation !== coordinateGeneration || status !== K.services.Status.OK) return
         const address = rows[0]?.road_address?.address_name || rows[0]?.address?.address_name
         if (address) $('toilet-coordinate-status').textContent = `${position.getLat().toFixed(7)}, ${position.getLng().toFixed(7)} · ${address}`
       })
@@ -684,6 +770,7 @@ async function drawMap(detail) {
     K.event.addListener(map, 'idle', scheduleNearby)
     K.event.addListener(editMarker, 'dragend', () => setCoordinate(editMarker.getPosition()))
     $('toilet-origin').addEventListener('click', () => {
+      ++coordinateGeneration
       map.setCenter(initial); map.setLevel(validCoordinates(original) ? 3 : 12)
       editMarker.setMap(null)
       if (validCoordinates(original)) {
@@ -698,8 +785,9 @@ async function drawMap(detail) {
       event.preventDefault()
       const keyword = $('toilet-map-search').value.trim()
       if (!keyword) return
+      const generation = ++coordinateGeneration
       new K.services.Places().keywordSearch(keyword, (results, status) => {
-        if (sequence !== mapSequence) return
+        if (sequence !== mapSequence || generation !== coordinateGeneration || saving) return
         if (status !== K.services.Status.OK || !results.length) { $('toilet-coordinate-status').textContent = '검색 결과를 찾지 못했습니다.'; return }
         const position = new K.LatLng(Number(results[0].y), Number(results[0].x))
         map.setCenter(position); map.setLevel(3); setCoordinate(position, false)
@@ -718,12 +806,29 @@ async function bootstrap() {
   try {
     if (!await AdminAuth.start(authPageRoot) || !toiletPageActive || !root.isConnected) return
     bindSearch()
-    await loadRegions()
-    if (!toiletPageActive || !root.isConnected) return
+    document.addEventListener('admin:will-route-change', guardToilet)
+    window.addEventListener('beforeunload', warnToilet)
+    const prepareFilters = async () => {
+      if (regionAbort) return
+      $('toilet-sido').disabled = true
+      $('toilet-region-retry').hidden = true
+      try {
+        await loadRegions()
+        if (!toiletPageActive) return
+        populateSigungu()
+        $('toilet-sido').disabled = false
+      } catch {
+        if (toiletPageActive) $('toilet-region-retry').hidden = false
+      } finally {
+        regionAbort = null
+      }
+    }
+    $('toilet-region-retry').addEventListener('click', prepareFilters)
     $('toilet-sido').addEventListener('change', () => { populateSigungu(); void loadList(0) })
     $('toilet-sigungu').addEventListener('change', () => void loadList(0))
     $('toilet-refresh').addEventListener('click', () => { closeSuggestions(); void loadList(page) })
-    populateSigungu()
+    void prepareFilters()
+    if (selectedId) void loadDetail(selectedId)
     await loadList(0)
     if (!toiletPageActive || !root.isConnected) return
     $('toilet-shell').closest('.admin-frame')?.removeAttribute('aria-busy')
@@ -737,6 +842,10 @@ async function bootstrap() {
 
 document.addEventListener('admin:before-route-change', () => {
   toiletPageActive = false
+  regionAbort?.abort()
+  detailAbort?.abort()
+  document.removeEventListener('admin:will-route-change', guardToilet)
+  window.removeEventListener?.('beforeunload', warnToilet)
   document.removeEventListener('pointerdown', closeSuggestionsOutsideSearch)
   window.clearTimeout(searchTimer); window.clearTimeout(suggestionTimer)
   listAbort?.abort(); suggestionAbort?.abort()

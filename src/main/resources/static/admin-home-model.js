@@ -3,7 +3,7 @@
   if (typeof module === 'object' && module.exports) module.exports = model
   root.AdminHomeModel = model
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
-  const REVIEW_SIZE = 7
+  const REVIEW_SIZE = 4
   const KST_OFFSET = 9 * 60 * 60 * 1000
 
   function nextBatchInstant(value = new Date()) {
@@ -37,5 +37,22 @@
     throw new TypeError(`Unsupported review type: ${type}`)
   }
 
-  return { REVIEW_SIZE, nextBatchInstant, reviewPage, reviewHref }
+  function trendSummary(rows, today) {
+    const points = [...(rows || [])].filter(row => Number.isFinite(row.activeUsers) && row.activeUsers >= 0)
+      .sort((a, b) => a.date.localeCompare(b.date)).slice(-7)
+    const total = points.reduce((sum, point) => sum + point.activeUsers, 0)
+    const maximum = Math.max(1, ...points.map(point => point.activeUsers))
+    const label = points.length === 7 ? '최근 7일 활성 사용자 · 일별 합계'
+      : points.length === 1 ? (points[0].date === today ? '오늘 활성 사용자' : points[0].date + ' 활성 사용자')
+        : points.length ? `집계된 ${points.length}일 활성 사용자 · 일별 합계` : '일별 활성 사용자'
+    return { label, total: points.length ? total : null,
+      points: points.map(point => ({ ...point, height: point.activeUsers === 0 ? 0 : point.activeUsers * 100 / maximum })) }
+  }
+
+  function reportTypeLabel(type) {
+    return ({ COORDINATE_CORRECTION: '위치 수정', OPEN_TIME_CORRECTION: '개방 시간 수정',
+      FACILITY_MISSING: '시설 없음', TEMPORARILY_CLOSED: '현재 미개방', NEW_FACILITY: '신규 등록' })[type] || '기타 제보'
+  }
+
+  return { REVIEW_SIZE, nextBatchInstant, reviewPage, reviewHref, trendSummary, reportTypeLabel }
 })

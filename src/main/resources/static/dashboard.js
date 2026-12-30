@@ -4,11 +4,47 @@ const REVIEW_SIZE = AdminHomeModel.REVIEW_SIZE
 const number = (value) => new Intl.NumberFormat('ko-KR').format(value ?? 0)
 const escapeHtml = (value) => String(value ?? '').replace(/[&<>'"]/g, (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' })[character])
 
+const healthKeys = ['service', 'host']
+const usageKeys = ['batch', 'analytics', 'cloudflare']
 const state = {
   period: 7,
   reviewType: 'reports',
+  reviewSelection: 'initial',
   reviewPages: { reports: 0, coordinates: 0, regions: 0 },
   reviews: {},
+}
+const jobs = new Map()
+const skeleton = '<span class="admin-skeleton" aria-hidden="true"></span>'
+const countOrDash = value => Number.isFinite(value) ? number(value) : '—'
+let batchController
+function rememberFilters() {
+  if (!window.history?.replaceState) return
+  const url = new URL(window.location.href)
+  const params = url.searchParams
+  params.delete('home')
+  if (state.reviewSelection === 'manual') params.set('queue', state.reviewType)
+  else params.delete('queue')
+  const page = state.reviewPages[state.reviewType]
+  if (page) params.set('page', String(page + 1))
+  else params.delete('page')
+  if (state.period === 7) params.delete('period')
+  else params.set('period', String(state.period))
+  if (url.href !== window.location.href) window.history.replaceState(window.history.state, '', url)
+}
+
+function restoreFilters() {
+  const params = new URLSearchParams(window.location?.search)
+  if (Object.hasOwn(state.reviewPages, params.get('queue'))) {
+    state.reviewType = params.get('queue')
+    state.reviewSelection = 'manual'
+  }
+  const page = Number(params.get('page'))
+  if (Number.isInteger(page) && page > 0 && page <= 100000) {
+    state.reviewPages[state.reviewType] = page - 1
+    state.reviewSelection = 'manual'
+  }
+  const period = Number(params.get('period'))
+  if ([1, 7, 30].includes(period)) state.period = period
 }
 const homeRoot = document.querySelector('main[data-admin-page="home"]')
 const homeController = new AbortController()
@@ -24,19 +60,23 @@ document.addEventListener('admin:before-route-change', () => {
   homeActive = false
   homeController.abort()
   clearTimeout(hostPollTimer)
+  periodChartSize?.disconnect()
   if (window.AdminHomeRefresh === refreshAll || window.AdminHomeRefresh === bootstrap) delete window.AdminHomeRefresh
 }, { once: true })
 let serviceHealth = null
-let hostDiskStatus = 'UNKNOWN'
+let hostDiskStatus = null
 let hostRequest = null
 const hostNumber = (value, digits = 1) => typeof value === 'number' && Number.isFinite(value) ? value.toLocaleString('ko-KR', {maximumFractionDigits: digits}) : '—'
 const hostPercent = value => typeof value === 'number' && Number.isFinite(value) ? `${hostNumber(value)}%` : '—'
 
 function renderServiceHealth() {
   if (!isHomeActive()) return
-  const rows = [...(serviceHealth || [['관리자', 'UNKNOWN'], ['공개 API', 'UNKNOWN'], ['데이터베이스', 'UNKNOWN'], ['배치 수집', 'UNKNOWN']]), ['디스크', hostDiskStatus]]
-  setState(el('service-overall'), worstStatus(rows.map(([, status]) => status)))
+  const rows = [...(serviceHealth || [])]
+  if (hostDiskStatus) rows.push(['디스크', hostDiskStatus])
   const abnormal = rows.filter(([, status]) => status !== 'UP').map(([name]) => name)
+  // Keep the initial loading label while the other check is still pending.
+  if (!abnormal.length && (!serviceHealth || !hostDiskStatus)) return
+  setState(el('service-overall'), worstStatus(rows.map(([, status]) => status)))
   el('service-note').textContent = abnormal.length ? `${abnormal.join('·')} 상태를 확인해 주세요.` : '확인된 서비스 이상이 없습니다.'
 }
 
@@ -96,7 +136,7 @@ function pollHomeHost() {
   if (!isHomeActive()) return
   hostPollTimer = setTimeout(() => {
     if (!isHomeActive()) return
-    if (!document.hidden && !el('dashboard-shell').hidden) void loadHomeHost()
+    if (!document.hidden && !el('dashboard-shell').hidden) void refreshCards(healthKeys, true)
     pollHomeHost()
   }, 60000)
 }
@@ -141,6 +181,8 @@ function formatDateTime(value) {
 }
 
 function formatMonthDay(value) {
+  // A dashboard date already denotes a Korean calendar day, without a time or zone.
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return value.slice(5).replace('-', '.')
   const parsed = parseKoreanDate(value)
   return parsed ? new Intl.DateTimeFormat('ko-KR', {
     timeZone: 'Asia/Seoul', month: '2-digit', day: '2-digit',
@@ -199,9 +241,10 @@ function worstStatus(statuses) {
 
 async function fetchJson(url, options = {}) {
   assertHomeActive()
-  const signal = options.signal ? AbortSignal.any([homeController.signal, options.signal]) : homeController.signal
+  const signal = AbortSignal.any([homeController.signal, AbortSignal.timeout(16000), ...(options.signal ? [options.signal] : [])])
   const response = await fetch(url, { ...options, signal })
   assertHomeActive()
+  signal.throwIfAborted()
   if (response.status === 401 || response.status === 403) throw new AuthError(response.status)
   if (!response.ok) {
     const payload = await response.json().catch(() => null)
@@ -209,13 +252,14 @@ async function fetchJson(url, options = {}) {
     throw new Error(payload?.error?.message || payload?.message || '데이터를 불러오지 못했습니다.')
   }
   const payload = await response.json()
+  signal.throwIfAborted()
   assertHomeActive()
   return payload
 }
 
 async function loadOperations() {
   try {
-    const data = await fetchJson('/api/admin/v1/operations/status')
+    const data = await fetchJson('/api/admin/v1/operations/status', {signal: AbortSignal.timeout(8000)})
     if (!isHomeActive()) return false
     setState(el('service-admin'), data.admin.status)
     setState(el('service-api'), data.publicApi.status)
@@ -230,7 +274,7 @@ async function loadOperations() {
     if (!isHomeActive()) return false
     if (error instanceof AuthError) return handleAuthError(error)
     ;['service-admin', 'service-api', 'service-db', 'batch-overall'].forEach((id) => setState(el(id), 'UNKNOWN'))
-    serviceHealth = null
+    serviceHealth = ['관리자', '공개 API', '데이터베이스', '배치 수집'].map(name => [name, 'UNKNOWN'])
     renderServiceHealth()
     el('batch-last').textContent = '—'
     el('batch-overall').title = ''
@@ -250,7 +294,7 @@ function quotaMarkup(label, metric, bytes = false) {
   const used = bytes ? formatBytes(metric.used) : number(metric.used)
   const limit = bytes ? formatBytes(metric.limit) : number(metric.limit)
   const level = metric.usedPercent >= 100 ? 'is-critical' : metric.usedPercent >= 80 || metric.status === 'WARN' ? 'is-high' : ''
-  return `<div><div><span>${label}</span><strong>${used} <small>/ ${limit} · ${metric.usedPercent}%</small></strong></div><div class="quota-track ${level}" role="progressbar" aria-label="${label} 이용률" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${metric.usedPercent}"><i style="width:${Math.min(metric.usedPercent, 100)}%"></i></div></div>`
+  return `<div class="quota-item ${level}"><div><span>${escapeHtml(label)}</span><span class="quota-amount">${used} / ${limit}</span><strong>${metric.usedPercent}%</strong></div><div class="quota-track ${level}" role="progressbar" aria-label="${escapeHtml(label)} 이용률" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${metric.usedPercent}"><i style="width:${Math.min(metric.usedPercent, 100)}%"></i></div></div>`
 }
 
 const homeUsageUrl = '/api/admin/v1/cloudflare/usage?view=home'
@@ -306,17 +350,29 @@ async function loadCloudflare() {
   }
 }
 
+const homePageNames = new Map([
+  ['/', '지도 홈'], ['/toilet/:id', '화장실 상세'], ['/regions', '지역 탐색'],
+  ['/regions/:sido/:district/toilet/:id', '지역별 화장실 상세'], ['/account', '내 페이지'],
+  ['/policies/terms', '이용약관'], ['/policies/privacy', '개인정보 처리방침'],
+  ['/policies/location', '위치정보 안내'], ['/policies/all', '전체 정책'], ['/other', '알 수 없는 경로'],
+])
+
 function renderAnalyticsMiniChart(rows) {
   const target = el('analytics-mini-chart')
-  const values = [...(rows || [])].sort((left, right) => String(left.date).localeCompare(String(right.date))).slice(-7)
-  if (!values.length) {
-    target.innerHTML = '<span class="home-muted">최근 추이는 데이터가 쌓인 뒤 표시됩니다.</span>'
+  const { points, total, label } = AdminHomeModel.trendSummary(rows, seoulDateValue(new Date()))
+  el('analytics-trend-label').textContent = label
+  el('analytics-seven-total').textContent = total === null ? '—' : `${number(total)}명`
+  target.setAttribute('aria-label', label)
+  target.classList.toggle('today-only', points.length === 1 && points[0].date === seoulDateValue(new Date()))
+  if (points.length < 2) {
+    target.innerHTML = points.length
+      ? '<span class="home-muted">하루치만 집계되어 일별 추이는 표시되지 않습니다.</span>'
+      : '<span class="home-muted">표시할 추이가 없습니다.</span>'
     return
   }
-  const maximum = Math.max(...values.map((item) => Number(item.activeUsers || 0)), 1)
-  target.innerHTML = values.map((item) => {
-    const height = Math.max(7, Math.round(Number(item.activeUsers || 0) * 100 / maximum))
-    return `<i style="height:${height}%" data-label="${escapeHtml(String(item.date || '').slice(5).replace('-', '.'))}" title="${escapeHtml(item.date)} · ${number(item.activeUsers)}명"></i>`
+  target.innerHTML = points.map(point => {
+    const date = escapeHtml(point.date)
+    return `<i style="height:${point.height}%" data-label="${date.slice(5).replace('-', '.')}" title="${date} · ${number(point.activeUsers)}명" aria-label="${date} ${number(point.activeUsers)}명" role="img"></i>`
   }).join('')
 }
 
@@ -324,15 +380,28 @@ async function loadServiceAnalytics() {
   const card = document.querySelector('.analytics-home-card')
   try {
     const response = await fetchJson('/api/admin/v1/service-analytics/overview')
-    if (!isHomeActive()) return false
     const data = response.data || {}
-    const current = response.available ? data.current : null
-    const displayCount = value => value == null ? '—' : number(value)
-    el('analytics-realtime-users').textContent = displayCount(data.realtime?.activeUsers)
-    el('analytics-active-users').textContent = displayCount(current?.activeUsers)
-    el('analytics-views').textContent = displayCount(current?.views)
-    el('analytics-key-events').textContent = displayCount(current?.keyEvents)
-    const change = response.data?.activeUsersChangePercent
+    let live = data.realtime
+    // Older servers substituted an empty object when the realtime query failed.
+    // Only verify an ambiguous zero in the legacy, single-day response.
+    if (response.available && data.trend?.length === 1 && live?.activeUsers === 0 && live.events === 0) {
+      try {
+        const verified = await fetchJson('/api/admin/v1/service-analytics/realtime')
+        live = verified.available ? verified.data : null
+      } catch (error) {
+        if (error instanceof AuthError) throw error
+        live = null
+      }
+    }
+    assertHomeActive()
+    if (!response.available) throw new Error('조회 불가')
+    const current = data.current || {}
+    el('analytics-realtime-users').textContent = countOrDash(live?.activeUsers)
+    el('analytics-realtime-users-unit').hidden = !Number.isFinite(live?.activeUsers)
+    el('analytics-active-users').textContent = countOrDash(current.activeUsers)
+    el('analytics-views').textContent = countOrDash(current.views)
+    el('analytics-key-events').textContent = countOrDash(current.keyEvents)
+    const change = data.activeUsersChangePercent
     const changeTarget = el('analytics-active-change')
     changeTarget.className = ''
     if (change == null) changeTarget.textContent = '전일 비교 없음'
@@ -341,28 +410,34 @@ async function loadServiceAnalytics() {
       changeTarget.textContent = `전일 대비 ${change >= 0 ? '+' : ''}${rounded}%`
       changeTarget.classList.add(change >= 0 ? 'is-up' : 'is-down')
     }
-    const trend = data.trend || []
-    el('analytics-seven-total').textContent = trend.length ? `${number(trend.reduce((sum, item) => sum + Number(item.activeUsers || 0), 0))}명` : '—'
-    renderAnalyticsMiniChart(trend)
-    el('analytics-top-page').textContent = data.pages?.[0]?.label || '데이터 대기'
-    el('analytics-top-channel').textContent = data.channels?.[0]?.label || '데이터 대기'
-    setState(el('analytics-home-state'), response.status)
-    card.classList.toggle('is-unavailable', !response.available)
-    const last = response.lastSuccessfulAt ? ` · 마지막 성공 ${formatDateTime(response.lastSuccessfulAt)}` : ''
-    el('analytics-home-note').textContent = `${response.message || '자체 분석 상태를 확인했습니다.'}${last}`
-    return response.available || response.status === 'NO_DATA' || response.status === 'NOT_CONFIGURED'
+    renderAnalyticsMiniChart(data.trend)
+    const topPage = data.pages?.[0]?.label
+    const channel = data.channels?.[0]?.label
+    el('analytics-top-page').textContent = homePageNames.get(topPage) || topPage || '데이터 대기'
+    el('analytics-top-channel').textContent = channel === 'Direct' ? '직접 유입' : channel || '데이터 대기'
+    const hasLive = Number.isFinite(live?.activeUsers)
+    setState(el('analytics-home-state'), hasLive ? response.status : 'UNKNOWN', hasLive ? null : '실시간 확인 불가')
+    card.classList.toggle('is-unavailable', !hasLive)
+    el('analytics-home-note').textContent = response.lastSuccessfulAt
+      ? `일별 집계 ${formatDateTime(response.lastSuccessfulAt)} 기준 · 날짜별 방문자는 중복될 수 있습니다.`
+      : response.message || '오늘 집계를 기다리고 있습니다.'
+    return hasLive && !response.stale
   } catch (error) {
     if (!isHomeActive()) return false
-    setState(el('analytics-home-state'), 'UNKNOWN')
+    if (error instanceof AuthError) return handleAuthError(error)
+    setState(el('analytics-home-state'), 'UNKNOWN', '확인 불가')
     card.classList.add('is-unavailable')
-    el('analytics-home-note').textContent = '서비스 이용 분석 집계를 확인하지 못했습니다.'
-    renderAnalyticsMiniChart([])
+    if (!jobs.get('analytics')?.at) {
+      el('analytics-realtime-users-unit').hidden = true
+      for (const id of ['realtime-users', 'active-users', 'active-change', 'views', 'key-events', 'top-page', 'top-channel']) {
+        el('analytics-' + id).textContent = '—'
+      }
+      renderAnalyticsMiniChart([])
+    }
+    el('analytics-home-note').textContent = jobs.get('analytics')?.at
+      ? '갱신 실패 · 마지막으로 확인한 집계입니다.' : '서비스 이용 분석을 확인하지 못했습니다.'
     return false
   }
-}
-
-function reportTypeLabel(type) {
-  return type === 'COORDINATE_CORRECTION' ? '위치 제보' : type === 'OPEN_TIME_CORRECTION' ? '개방 시간' : type || '-'
 }
 
 function regionReason(item) {
@@ -380,7 +455,7 @@ function itemAddress(item) {
 function reviewRow(type, item) {
   if (type === 'reports') return {
     href: AdminHomeModel.reviewHref(type, item),
-    cells: [item.toiletName || `화장실 #${item.toiletId}`, reportTypeLabel(item.reportType), formatDateTime(item.createdAt), formatAge(item.createdAt)],
+    cells: [item.toiletName || `화장실 #${item.toiletId}`, AdminHomeModel.reportTypeLabel(item.reportType), formatDateTime(item.createdAt), formatAge(item.createdAt)],
     danger: ageHours(item.createdAt) >= 48,
   }
   if (type === 'coordinates') return {
@@ -395,6 +470,25 @@ function reviewRow(type, item) {
   }
 }
 
+// Resolve in queue priority order, independent of which parallel request finishes first.
+function selectInitialReview() {
+  let selected = 'reports'
+  for (const type of reviewKeys) {
+    const data = state.reviews[type]
+    const job = jobs.get(type)
+    if (!job || job.pending || !data) return
+    if (job.failed || data.error) {
+      state.reviewType = type
+      return
+    }
+    if (data.totalElements === 0) continue
+    selected = type
+    break
+  }
+  state.reviewType = selected
+  state.reviewSelection = 'automatic'
+}
+
 function renderReview() {
   if (!isHomeActive()) return
   const type = state.reviewType
@@ -402,15 +496,15 @@ function renderReview() {
   const data = state.reviews[type]
   document.querySelectorAll('[data-review-type]').forEach((button) => {
     const active = button.dataset.reviewType === type
-    button.setAttribute('aria-selected', String(active))
+    button.setAttribute('aria-pressed', String(active))
     button.closest('.review-type-card').classList.toggle('is-active', active)
   })
   el('review-current-title').textContent = config.title
   el('review-detail-link').href = config.link
   el('review-caption').textContent = `${config.title} 목록`
   ;['review-column-main', 'review-column-detail', 'review-column-context', 'review-column-value'].forEach((id, index) => { el(id).textContent = config.headers[index] })
-  if (!data) {
-    el('review-list').innerHTML = '<tr><td colspan="5" class="home-empty">목록을 불러오는 중입니다.</td></tr>'
+  if (!data || (state.reviewSelection === 'initial' && data.totalElements === 0 && reviewKeys.some(key => jobs.get(key)?.pending))) {
+    el('review-list').innerHTML = Array(REVIEW_SIZE).fill(`<tr aria-hidden="true"><td colspan="5">${skeleton}</td></tr>`).join('')
     el('review-range').textContent = '-'
     updateReviewPagination({ page: 0, totalPages: 0 })
     return
@@ -426,7 +520,7 @@ function renderReview() {
   el('review-range').textContent = data.totalElements ? `${page.first}–${page.last} / ${number(data.totalElements)}${type === 'coordinates' ? '그룹' : '건'}` : '0건'
   const rows = data.items.map((item, index) => {
     const row = reviewRow(type, item)
-    return `<tr tabindex="0" data-href="${escapeHtml(row.href)}" aria-label="${escapeHtml(row.cells[0])} 상세 보기"><td>${start + index + 1}</td><td><strong>${escapeHtml(row.cells[0])}</strong></td><td><span class="review-kind">${escapeHtml(row.cells[1])}</span></td><td><span class="review-context">${escapeHtml(row.cells[2])}</span></td><td><span class="${row.danger ? 'review-attention' : ''}">${escapeHtml(row.cells[3])}</span></td></tr>`
+    return `<tr tabindex="0" data-href="${escapeHtml(row.href)}" aria-label="${escapeHtml(row.cells[0])} 상세 보기"><td>${start + index + 1}</td><td><strong title="${escapeHtml(row.cells[0])}">${escapeHtml(row.cells[0])}</strong></td><td><span class="review-kind" title="${escapeHtml(row.cells[1])}">${escapeHtml(row.cells[1])}</span></td><td><span class="review-context" title="${escapeHtml(row.cells[2])}">${escapeHtml(row.cells[2])}</span></td><td><span class="${row.danger ? 'review-attention' : ''}">${escapeHtml(row.cells[3])}</span></td></tr>`
   }).join('')
   el('review-list').innerHTML = rows || '<tr><td colspan="5" class="home-empty">현재 확인할 항목이 없습니다.</td></tr>'
   updateReviewPagination(data)
@@ -435,85 +529,89 @@ function renderReview() {
 function updateReviewPagination(data) {
   el('review-page').textContent = data.totalPages ? data.page + 1 : 0
   el('review-pages').textContent = data.totalPages || 0
-  el('review-prev').disabled = !data.totalPages || data.page <= 0
-  el('review-next').disabled = !data.totalPages || data.page + 1 >= data.totalPages
-}
-
-async function loadReportReviews(page = 0) {
-  if (page === 0) {
-    const data = await fetchJson(`${API_BASE}/api/admin/v1/reports/summary`, { credentials: 'include' })
-    assertHomeActive()
-    const totalPages = Math.ceil(data.pendingCount / REVIEW_SIZE)
-    const oldest = data.recentReports?.[0]?.createdAt
-    el('review-count-reports').innerHTML = `${number(data.pendingCount)}<small>건</small>`
-    el('review-note-reports').textContent = Number.isFinite(data.overdueCount)
-      ? `48시간 이상 ${number(data.overdueCount)}건`
-      : oldest ? `가장 오래된 항목 ${formatAge(oldest)}` : '확인할 제보 없음'
-    return { items: data.recentReports || [], page: 0, totalElements: data.pendingCount, totalPages }
-  }
-  const query = new URLSearchParams({ status: 'PENDING', sort: 'OLDEST', page: String(page), size: String(REVIEW_SIZE) })
-  return fetchJson(`${API_BASE}/api/admin/v1/reports/search?${query}`, { credentials: 'include' })
-}
-
-async function loadCoordinateReviews(page = 0) {
-  const query = new URLSearchParams({ page: String(page), size: String(REVIEW_SIZE) })
-  const data = await fetchJson(`${API_BASE}/api/admin/v1/data-quality/duplicate-coordinates?${query}`, { credentials: 'include' })
-  assertHomeActive()
-  el('review-count-coordinates').innerHTML = `${number(data.totalElements)}<small>그룹</small>`
-  el('review-note-coordinates').textContent = data.items.length ? `최대 ${number(data.items[0].toiletCount)}개 시설` : '확인할 그룹 없음'
-  return data
-}
-
-async function loadRegionReviews(page = 0) {
-  const query = new URLSearchParams({ status: 'REVIEW', page: String(page), size: String(REVIEW_SIZE) })
-  const data = await fetchJson(`${API_BASE}/api/admin/v1/regions?${query}`, { credentials: 'include' })
-  assertHomeActive()
-  el('review-count-regions').innerHTML = `${number(data.totalElements)}<small>건</small>`
-  el('review-note-regions').textContent = data.items[0]?.checkedAt ? `가장 오래된 항목 ${formatAge(data.items[0].checkedAt)}` : '확인할 항목 없음'
-  return data
+  const busy = Boolean(jobs.get(state.reviewType)?.pending)
+  el('review-prev').disabled = busy || !data.totalPages || data.page <= 0
+  el('review-next').disabled = busy || !data.totalPages || data.page + 1 >= data.totalPages
 }
 
 async function loadReviewType(type, page = state.reviewPages[type]) {
   if (!isHomeActive()) return false
-  state.reviewPages[type] = Math.max(page, 0)
-  if (type === state.reviewType) {
-    state.reviews[type] = null
-    renderReview()
+  const mode = {
+    reports: ['reports/search', { status: 'PENDING', sort: 'OLDEST' }],
+    coordinates: ['data-quality/duplicate-coordinates', { status: 'PENDING' }],
+    regions: ['regions', { status: 'REVIEW' }],
+  }[type]
+  const request = async index => {
+    const query = new URLSearchParams({ ...mode[1], page: String(index), size: String(REVIEW_SIZE) })
+    return fetchJson(`${API_BASE}/api/admin/v1/${mode[0]}?${query}`, { credentials: 'include' })
   }
+  const previous = state.reviews[type]
+  const count = el('review-count-' + type)
+  const note = el('review-note-' + type)
+  if (!previous || previous.error) {
+    state.reviews[type] = null
+    count.innerHTML = skeleton
+    note.textContent = '조회 중'
+  }
+  if (state.reviewType === type) renderReview()
   try {
-    const loaders = { reports: loadReportReviews, coordinates: loadCoordinateReviews, regions: loadRegionReviews }
-    const data = await loaders[type](state.reviewPages[type])
-    if (!isHomeActive()) return false
+    let data = await request(page)
+    assertHomeActive()
+    // Corrections can remove the last page while an operator is reading it.
+    if (page > 0 && !data.items.length && page >= data.totalPages) {
+      data = await request(Math.max(0, data.totalPages - 1))
+      assertHomeActive()
+    }
+    if (!Array.isArray(data?.items) || !Number.isSafeInteger(data.totalElements) || data.totalElements < 0 ||
+        (data.totalElements === 0) !== (data.items.length === 0)) throw new Error('검토 목록 응답이 올바르지 않습니다.')
     state.reviewPages[type] = data.page
     state.reviews[type] = data
-    if (type === state.reviewType) renderReview()
+    count.innerHTML = `${number(data.totalElements)}<small>${type === 'coordinates' ? '그룹' : '건'}</small>`
+    note.textContent = type === 'coordinates' ? '미검토 그룹' : type === 'reports' ? '접수 순' : '확인 필요'
+    if (data.page === 0 && data.items.length) {
+      const first = data.items[0]
+      if (type === 'reports' && first.createdAt) note.textContent = `최장 대기 ${formatAge(first.createdAt)}`
+      if (type === 'coordinates') note.textContent = `미검토 · 최대 ${number(first.toiletCount)}개 시설`
+      if (type === 'regions' && first.checkedAt) note.textContent = `최장 대기 ${formatAge(first.checkedAt)}`
+    }
+    if (type === state.reviewType) rememberFilters()
     return true
   } catch (error) {
     if (!isHomeActive()) return false
     if (error instanceof AuthError) return handleAuthError(error)
-    state.reviews[type] = { error: error.message || '목록을 불러오지 못했습니다.' }
-    if (type === state.reviewType) renderReview()
+    if (!previous || previous.error) {
+      count.textContent = '—'
+      note.textContent = '조회 실패'
+      state.reviews[type] = { error: '목록을 불러오지 못했습니다.' }
+    } else {
+      note.textContent = '갱신 실패 · 이전 목록 표시'
+    }
     return false
   }
 }
 
-async function loadAllReviews() {
-  const results = await Promise.all(['reports', 'coordinates', 'regions'].map((type) => loadReviewType(type, state.reviewPages[type])))
-  return results.every(Boolean)
-}
-
+let periodChartSize
 function renderChart(rows) {
+  periodChartSize?.disconnect()
   const target = el('period-chart')
   const series = [...rows].sort((left, right) => String(left.date).localeCompare(String(right.date)))
   if (!series.length) {
     target.innerHTML = '<p class="home-empty">선택한 기간의 수집 이력이 없습니다.</p>'
     return
   }
-  const width = 760
-  const height = 144
-  const baseline = 112
-  const left = 38
-  const right = 8
+  drawPeriodChart(target, series)
+  periodChartSize = new ResizeObserver(() => {
+    if (isHomeActive() && target.querySelector('svg')) drawPeriodChart(target, series)
+  })
+  periodChartSize.observe(target)
+}
+
+function drawPeriodChart(target, series) {
+  const width = Math.max(220, target.clientWidth)
+  const height = Math.max(74, Math.min(225, target.clientHeight))
+  const baseline = height - 21
+  const left = 46
+  const right = 16
   const top = 8
   const max = Math.max(...series.map((row) => row.insertedRecords + row.updatedRecords), 1)
   const roundedMax = Math.max(100, Math.ceil(max / 100) * 100)
@@ -524,14 +622,18 @@ function renderChart(rows) {
     const y = baseline - value * scale
     return `<line x1="${left}" y1="${y}" x2="${width - right}" y2="${y}"/><text x="${left - 7}" y="${y + 4}" text-anchor="end">${Math.round(value)}</text>`
   }).join('')
+  // Evenly space labels, including both ends. A fixed stride can crowd the final date.
+  const labelCount = Math.min(series.length <= 7 ? series.length : 6, Math.max(2, Math.floor((width - left - right) / 42)))
+  const labels = new Set(Array.from({length: labelCount}, (_, i) =>
+    Math.round(i * (series.length - 1) / Math.max(1, labelCount - 1))))
   const bars = series.map((row, index) => {
     const x = left + slot * (index + .5) - barWidth / 2
     const updated = row.updatedRecords * scale
     const inserted = row.insertedRecords * scale
     const failed = row.failedRuns > 0 && row.successfulRuns === 0
-    const label = series.length <= 7 || index === 0 || index === series.length - 1 || index % 6 === 0
+    const label = labels.has(index)
     const dateLabel = String(row.date).slice(5).replace('-', '.')
-    return `<g><title>${dateLabel}: 신규 ${number(row.insertedRecords)}건, 수정 ${number(row.updatedRecords)}건${failed ? ', 실패 있음' : ''}</title>${failed && inserted + updated === 0 ? `<rect class="bar-failed" x="${x}" y="${baseline - 4}" width="${barWidth}" height="4" rx="2"/>` : `<rect class="bar-updated" x="${x}" y="${baseline - updated}" width="${barWidth}" height="${updated}"/><rect class="bar-new" x="${x}" y="${baseline - updated - inserted}" width="${barWidth}" height="${inserted}" rx="2"/>`}${label ? `<text x="${x + barWidth / 2}" y="136" text-anchor="middle">${dateLabel}</text>` : ''}</g>`
+    return `<g><title>${dateLabel}: 신규 ${number(row.insertedRecords)}건, 수정 ${number(row.updatedRecords)}건${failed ? ', 실패 있음' : ''}</title>${failed && inserted + updated === 0 ? `<rect class="bar-failed" x="${x}" y="${baseline - 4}" width="${barWidth}" height="4" rx="2"/>` : `<rect class="bar-updated" x="${x}" y="${baseline - updated}" width="${barWidth}" height="${updated}"/><rect class="bar-new" x="${x}" y="${baseline - updated - inserted}" width="${barWidth}" height="${inserted}" rx="2"/>`}${label ? `<text x="${x + barWidth / 2}" y="${height - 4}" text-anchor="middle">${dateLabel}</text>` : ''}</g>`
   }).join('')
   target.innerHTML = `<svg viewBox="0 0 ${width} ${height}" role="img" aria-label="일별 신규 및 수정 데이터 반영량">${axes}${bars}</svg>`
 }
@@ -546,14 +648,20 @@ function renderRecent(rows) {
 
 async function loadDashboard() {
   const range = periodRange(state.period)
+  const controller = new AbortController()
+  batchController = controller
   try {
     const query = new URLSearchParams(range)
-    const data = await fetchJson(`/api/admin/v1/dashboard?${query}`)
-    if (!isHomeActive()) return false
+    const data = await fetchJson(`/api/admin/v1/dashboard?${query}`, { signal: controller.signal })
+    if (!isHomeActive() || controller.signal.aborted) return false
     const batch = data.batch
     const runs = batch.successfulRuns + batch.failedRuns
-    if (batch.totalToiletCount != null) el('home-total-toilets').textContent = number(batch.totalToiletCount)
-    el('period-dates').textContent = state.period === 1 ? `${data.to} · 오늘` : `${data.from} – ${data.to} · 최근 ${state.period}일`
+    el('home-total-toilets').textContent = countOrDash(batch.totalToiletCount)
+    el('home-total-toilets-unit').hidden = !Number.isFinite(batch.totalToiletCount)
+    const periodDates = el('period-dates')
+    periodDates.title = state.period === 1 ? data.to : `${data.from} – ${data.to}`
+    periodDates.textContent = state.period === 1 ? `${data.to} · 오늘`
+      : `${formatMonthDay(data.from)} – ${formatMonthDay(data.to)} · 최근 ${state.period}일`
     el('period-runs').textContent = number(runs)
     el('period-new').textContent = number(batch.insertedRecords)
     el('period-updated').textContent = number(batch.updatedRecords)
@@ -564,7 +672,14 @@ async function loadDashboard() {
     renderRecent(data.recentExecutions || [])
     return true
   } catch (error) {
-    if (!isHomeActive()) return false
+    if (!isHomeActive() || controller.signal.aborted) return false
+    if (error instanceof AuthError) return handleAuthError(error)
+    if (jobs.get('batch')?.at) {
+      el('period-dates').textContent = '갱신 실패 · 마지막으로 확인한 수집 이력입니다.'
+      return false
+    }
+    el('home-total-toilets-unit').hidden = true
+    for (const id of ['home-total-toilets','period-runs','period-new','period-updated','period-result','recent-note']) el(id).textContent = '—'
     el('period-dates').textContent = '수집 요약을 불러오지 못했습니다.'
     el('period-chart').innerHTML = '<p class="home-empty is-error">수집 이력을 확인하지 못했습니다.</p>'
     el('recent-list').innerHTML = '<tr><td colspan="4" class="home-empty is-error">수집 이력을 확인하지 못했습니다.</td></tr>'
@@ -582,49 +697,98 @@ function handleAuthError(error) {
   return false
 }
 
-let homeRefreshNumber = 0
-let usageInFlight = null
+const reviewKeys = Object.keys(reviewConfig)
+const allKeys = [...healthKeys, ...reviewKeys, ...usageKeys]
 
-async function refreshAll() {
+function renderHomeProgress() {
   if (!isHomeActive()) return
-  const cycle = ++homeRefreshNumber
-  const button = el('refresh')
-  button.disabled = true
-  el('home-status').textContent = '운영 데이터를 새로 확인하고 있습니다.'
-  const active = () => isHomeActive() && cycle === homeRefreshNumber
-  const visible = () => active() && !el('dashboard-shell').hidden
-  if (!usageInFlight) usageInFlight = loadCloudflare().finally(() => { usageInFlight = null })
-  const usage = usageInFlight
-  try {
-    const results = await Promise.all([loadOperations(), loadHomeHost(), loadServiceAnalytics(), loadDashboard(), loadAllReviews()])
-    if (!visible()) return
-    // Slow external usage must not keep the other cards or refresh button busy.
-    button.disabled = false
-    const time = new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date())
-    const failed = time + ' 기준 · 일부 항목을 확인하지 못했습니다.'
-    el('home-status').textContent = results.every(Boolean) ? time + ' 조회 · Cloudflare 확인 중' : failed
-    const available = await usage
-    if (visible()) el('home-status').textContent = results.every(Boolean) && available ? time + ' 기준 최신 상태입니다.' : failed
-  } finally {
-    if (active()) button.disabled = false
+  const active = allKeys.map(key => jobs.get(key))
+  const busy = allKeys.some(key => key !== 'cloudflare' && jobs.get(key)?.pending)
+  el('refresh').disabled = busy
+  const reviewJobs = state.reviewSelection === 'initial' ? reviewKeys : [state.reviewType]
+  for (const [section, keys] of [['service-overview', healthKeys], ['home-reviews', reviewJobs], ['home-usage', usageKeys]]) {
+    el(section).setAttribute('aria-busy', String(keys.some(key => jobs.get(key)?.pending)))
   }
+  const failed = active.some(job => job?.failed)
+  const status = el('home-status')
+  status.classList.toggle('is-attention', !busy && failed)
+  const oldest = Math.min(...active.map(job => job?.at || 0))
+  const time = oldest ? new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul',
+    hour: '2-digit', minute: '2-digit', hour12: false }).format(oldest) : null
+  status.textContent = busy ? '새로 확인 중' : failed ? '일부 데이터 확인 불가 · 새로고침으로 다시 시도하세요.'
+    : jobs.get('cloudflare')?.pending ? 'Cloudflare 확인 중' : time ? `${time} 조회` : '확인 중'
+}
+
+// One in-flight request per resource. A previously rendered card stays visible during refresh.
+function runJob(key, loader, force) {
+  const job = jobs.get(key) || {}
+  if (job.pending) return job.pending
+  if (!force && !job.failed && Date.now() - job.at < 60000) return Promise.resolve()
+  jobs.set(key, job)
+  job.pending = Promise.resolve().then(() => isHomeActive() && jobs.get(key) === job && loader()).then(ok => {
+    job.failed = !ok
+    if (ok) job.at = Date.now()
+  }).catch(() => { job.failed = true }).finally(() => {
+    job.pending = null
+    if (jobs.get(key) !== job || !isHomeActive()) return
+    if (state.reviewSelection === 'initial' && reviewKeys.includes(key)) {
+      selectInitialReview()
+      renderReview()
+    } else if (key === state.reviewType) renderReview()
+    renderHomeProgress()
+  })
+  return job.pending
+}
+
+function refreshCards(keys, force = false) {
+  if (!isHomeActive()) return
+  const loaders = { service: loadOperations, host: loadHomeHost, cloudflare: loadCloudflare, analytics: loadServiceAnalytics, batch: loadDashboard }
+  const requests = keys.map(key => runJob(key, loaders[key] || (() => loadReviewType(key)), force))
+  if (keys.includes(state.reviewType)) renderReview()
+  renderHomeProgress()
+  return Promise.all(requests)
+}
+
+function refreshAll() {
+  return refreshCards(allKeys, true)
+}
+
+function changeReviewPage(delta) {
+  const type = state.reviewType
+  if (jobs.get(type)?.pending) return
+  const page = state.reviewPages[type] + delta
+  if (page < 0 || page >= state.reviews[type]?.totalPages) return
+  state.reviewSelection = 'manual'
+  const request = runJob(type, () => loadReviewType(type, page), true)
+  updateReviewPagination(state.reviews[type])
+  renderHomeProgress()
+  return request
 }
 
 window.AdminHomeRefresh = bootstrap
 
 function bindEvents() {
+  document.querySelectorAll('[data-period]').forEach(item => item.setAttribute('aria-pressed', String(Number(item.dataset.period) === state.period)))
   document.querySelectorAll('[data-period]').forEach((button) => button.addEventListener('click', () => {
-    state.period = Number(button.dataset.period)
+    const period = Number(button.dataset.period)
+    if (period === state.period) return
+    state.period = period
+    batchController?.abort()
+    jobs.delete('batch')
+    el('period-dates').title = ''
+    el('period-dates').textContent = '선택한 기간 확인 중'
     document.querySelectorAll('[data-period]').forEach((item) => item.setAttribute('aria-pressed', String(item === button)))
-    void loadDashboard()
+    rememberFilters()
+    void refreshCards(['batch'], true)
   }))
   document.querySelectorAll('[data-review-type]').forEach((button) => button.addEventListener('click', () => {
+    state.reviewSelection = 'manual'
     state.reviewType = button.dataset.reviewType
-    renderReview()
-    if (!state.reviews[state.reviewType]) void loadReviewType(state.reviewType)
+    rememberFilters()
+    void refreshCards([state.reviewType])
   }))
-  el('review-prev').addEventListener('click', () => void loadReviewType(state.reviewType, state.reviewPages[state.reviewType] - 1))
-  el('review-next').addEventListener('click', () => void loadReviewType(state.reviewType, state.reviewPages[state.reviewType] + 1))
+  el('review-prev').addEventListener('click', () => void changeReviewPage(-1))
+  el('review-next').addEventListener('click', () => void changeReviewPage(1))
   el('review-list').addEventListener('click', (event) => {
     const row = event.target.closest('tr[data-href]')
     if (row) void (window.AdminNavigation?.go(row.dataset.href) || window.location.assign(row.dataset.href))
@@ -681,16 +845,19 @@ async function bootstrap() {
   window.AdminHomeRefresh = refreshAll
   try {
     if (!homeEventsBound) {
+      restoreFilters()
       bindEvents()
       homeEventsBound = true
     }
-    await refreshAll()
+    // Start health checks first. Each card renders as its own request completes.
+    const loading = refreshAll()
+    pollHomeHost()
+    await loading
   } catch {
     if (!isHomeActive()) return
     el('home-status').textContent = '운영 데이터를 확인하지 못했습니다. 새로고침으로 다시 확인해 주세요.'
     el('refresh').disabled = false
   }
-  pollHomeHost()
 }
 
 bootstrap()

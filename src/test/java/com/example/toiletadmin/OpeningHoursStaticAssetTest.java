@@ -19,6 +19,7 @@ class OpeningHoursStaticAssetTest {
         assertThat(html)
                 .contains("개방시간 유형 검토")
                 .contains("공공데이터 원문")
+                .contains("rel=\"stylesheet\" href=\"/opening-hours.css")
                 .contains("/opening-hours-editor.js")
                 .contains("/opening-hours-editor.css");
         assertThat(reports)
@@ -36,7 +37,10 @@ class OpeningHoursStaticAssetTest {
         assertThat(shell)
                 .contains("'/opening-hours.html','개방시간 검토'")
                 .contains("'/opening-hours'")
-                .contains("'opening-hours.css'");
+                .contains("link[rel=\"stylesheet\"][href]")
+                .contains("pageStyles(nextDocument, destination)")
+                .contains("loadRouteStyles(nextDocument, destination)")
+                .contains("activateStyles()");
         assertThat(home)
                 .contains("href=\"/opening-hours.html\"")
                 .contains("id=\"icon-clock\"");

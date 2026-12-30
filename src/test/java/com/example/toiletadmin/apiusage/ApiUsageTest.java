@@ -17,12 +17,13 @@ class ApiUsageTest {
     private final UsageSnapshotReader reader = mock(UsageSnapshotReader.class);
     private final GoogleUsageClient google = mock(GoogleUsageClient.class);
     private final NaverUsageClient naver = mock(NaverUsageClient.class);
+    private final UsageHistoryStore history = mock(UsageHistoryStore.class);
     private final Instant now = Instant.parse("2026-09-16T07:00:00Z");
     ApiUsageTest() throws Exception {}
     private Metric metric(String id) { return catalog.get().services().stream().flatMap(s -> s.metrics().stream()).filter(m -> m.id().equals(id)).findFirst().orElseThrow(); }
     private ServiceUsage service(Report report,String id) { return report.services().stream().filter(s -> s.definition().id().equals(id)).findFirst().orElseThrow(); }
     private Snapshot sample(String month, Instant asOf, Map<String,Counter> metrics) { return new Snapshot(month,asOf,"test counter","test scope",metrics); }
-    private ApiUsageService subject(Clock clock) { return new ApiUsageService(catalog,reader,google,naver,clock); }
+    private ApiUsageService subject(Clock clock) { return new ApiUsageService(catalog,reader,google,naver,history,clock); }
 
     @Test void freeAllowanceAndGoogleVolumeTiers() {
         var price = metric("places-autocomplete");
@@ -163,6 +164,7 @@ class ApiUsageTest {
         var second = subject.report();
         assertThat(service(second,"google-maps").status()).isEqualTo("stale");
         assertThat(service(second,"google-maps").asOf()).isEqualTo(now);
+        assertThat(service(second,"google-maps").lastSuccessfulAt()).isNull();
         assertThat(service(second,"google-maps").metrics().getFirst().used()).isEqualTo(12L);
         assertThat(service(second,"google-maps").message()).doesNotContain("sensitive");
         assertThat(service(second,"naver").asOf()).isEqualTo(clock.time);
@@ -196,6 +198,108 @@ class ApiUsageTest {
                 """);
         assertThat(GoogleUsageClient.count(zero,now.minusSeconds(3600),now)).isZero();
         assertThatThrownBy(() -> GoogleUsageClient.count(zero,now.minusSeconds(60),now)).isInstanceOf(IllegalArgumentException.class);
+    }
+    @Test void billingFailureReportsOnlyTheArchivedObservationAndCachesTheResult() throws Exception {
+        var archived = new Snapshot("2026-08", Instant.parse("2026-09-01T07:00:00Z"),
+                "Monitoring", "private-project-name", Map.of("maps-sdk", new Counter(120, null)));
+        when(history.latest("google-maps", "2026-09")).thenReturn(archived);
+        when(google.read(argThat(s -> s.id().equals("google-maps")), any(), any()))
+                .thenThrow(new GoogleUsageFailure(GoogleUsageFailure.Reason.BILLING));
+        var subject = subject(Clock.fixed(now, ZoneOffset.UTC));
+        var report = subject.report();
+        var maps = service(report, "google-maps");
+        assertThat(maps.status()).isEqualTo("error");
+        assertThat(maps.failureCode()).isEqualTo("billing-disabled");
+        assertThat(maps.message()).contains("결제");
+        assertThat(maps.asOf()).isNull();
+        assertThat(maps.metrics().getFirst().used()).isNull();
+        assertThat(maps.metrics().getFirst().projected()).isNull();
+        assertThat(maps.lastObservation().month()).isEqualTo("2026-08");
+        assertThat(maps.lastObservation().asOf()).isEqualTo(archived.asOf());
+        assertThat(maps.lastObservation().metrics()).isEqualTo(archived.metrics());
+        assertThat(maps.lastObservation().billing()).isNull();
+        assertThat(maps.lastSuccessfulAt()).isNull();
+        assertThat(mapper.writeValueAsString(report)).doesNotContain("private-project-name");
+        assertThat(service(report, "google-places").lastObservation()).isNull();
+        assertThat(subject.report()).isSameAs(report);
+        verify(history).latest("google-maps", "2026-09");
+        verifyNoMoreInteractions(history);
+    }
+    @Test void staleObservationKeepsTheSpecificReasonAndPrefersNewerSavedDataAsReference() throws Exception {
+        var clock = new MutableClock(now);
+        var cached = sample("2026-09", now, Map.of("maps-sdk", new Counter(10, null)));
+        var saved = sample("2026-09", now.plusSeconds(3600), Map.of("maps-sdk", new Counter(25, null)));
+        when(google.read(argThat(s -> s.id().equals("google-maps")), any(), any())).thenReturn(cached)
+                .thenThrow(new GoogleUsageFailure(GoogleUsageFailure.Reason.PERMISSION)).thenReturn(saved);
+        when(history.latest("google-maps", "2026-09")).thenReturn(saved);
+        var subject = subject(clock);
+        assertThat(service(subject.report(), "google-maps").failureCode()).isNull();
+        clock.time = now.plusSeconds(8000);
+        var failed = service(subject.report(), "google-maps");
+        assertThat(failed.status()).isEqualTo("stale");
+        assertThat(failed.failureCode()).isEqualTo("permission");
+        assertThat(failed.message()).contains("권한");
+        assertThat(failed.lastObservation().asOf()).isEqualTo(saved.asOf());
+        assertThat(failed.lastObservation().metrics().get("maps-sdk").used()).isEqualTo(25);
+        assertThat(failed.lastSuccessfulAt()).isNull();
+        clock.time = clock.time.plusSeconds(300);
+        var recovered = service(subject.report(), "google-maps");
+        assertThat(recovered.status()).isEqualTo("connected");
+        assertThat(recovered.failureCode()).isNull();
+        assertThat(recovered.lastObservation()).isNull();
+        assertThat(recovered.lastSuccessfulAt()).isNull();
+    }
+    @Test void lastSuccessfulAtBelongsToTheValidatedLiveReadAndNotItsCutoffOrCacheHit() throws Exception {
+        var clock = new MutableClock(now);
+        var cutoff = now.minusSeconds(3600);
+        var completed = now.plusSeconds(2);
+        var snapshot = sample("2026-09", cutoff, Map.of("maps-sdk", new Counter(0, null)));
+        when(google.read(argThat(s -> s.id().equals("google-maps")), any(), any())).thenAnswer(call -> {
+            clock.time = completed;
+            return snapshot;
+        }).thenThrow(new GoogleUsageFailure(GoogleUsageFailure.Reason.BILLING));
+        var subject = subject(clock);
+        var first = subject.report();
+        assertThat(first.checkedAt()).isEqualTo(now);
+        assertThat(service(first, "google-maps").lastSuccessfulAt()).isNull();
+        clock.time = now.plusSeconds(200);
+        assertThat(subject.report()).isSameAs(first);
+        clock.time = now.plusSeconds(300);
+        var failed = service(subject.report(), "google-maps");
+        assertThat(failed.lastObservation().asOf()).isEqualTo(cutoff);
+        assertThat(failed.lastSuccessfulAt()).isEqualTo(completed);
+        assertThat(failed.lastObservation().metrics().get("maps-sdk").used()).isZero();
+        clock.time = now.plusSeconds(600);
+        assertThat(service(subject.report(), "google-maps").lastSuccessfulAt()).isEqualTo(completed);
+    }
+    @Test void invalidHistoryNeverOverridesTheFailureOrLeaksAnException() throws Exception {
+        var clock = new MutableClock(now);
+        var subject = subject(clock);
+        when(google.read(argThat(s -> s.id().equals("google-maps")), any(), any()))
+                .thenThrow(new GoogleUsageFailure(GoogleUsageFailure.Reason.DISABLED));
+        var manual = new Snapshot("2026-09", now, "콘솔 확인값", "scope", Map.of("maps-sdk", new Counter(2, null)));
+        when(history.latest("google-maps", "2026-09"))
+                .thenReturn(manual, sample("2026-09", now, Map.of("places-details", new Counter(1, null))),
+                        sample("2026-08", now, Map.of("maps-sdk", new Counter(1, null))))
+                .thenThrow(new IllegalStateException("secret"));
+        for (int i=0; i<4; i++) {
+            var maps = service(subject.report(), "google-maps");
+            assertThat(maps.failureCode()).isEqualTo("api-disabled");
+            assertThat(maps.lastObservation()).isNull();
+            assertThat(mapper.writeValueAsString(maps)).doesNotContain("secret");
+            clock.time=clock.time.plusSeconds(300);
+        }
+    }
+    @Test void missingCredentialsAreSanitizedAcrossTheSharedOauthRequest() {
+        var client = new GoogleUsageClient(mapper, "test-cloud", "missing-secret-file.json", "", "", "", "", "");
+        var subject = new ApiUsageService(catalog, reader, client, naver, history, Clock.fixed(now, ZoneOffset.UTC));
+        var report = subject.report();
+        for (String id : List.of("google-maps", "google-places")) {
+            var failure = service(report, id);
+            assertThat(failure.failureCode()).isEqualTo("authentication");
+            assertThat(failure.message()).contains("인증");
+        }
+        assertThat(mapper.writeValueAsString(report)).doesNotContain("missing-secret-file", "test-cloud");
     }
     @Test void invalidAndUnknownEstimatesAreRejected() {
         var controller = new ApiUsageController(subject(Clock.fixed(now,ZoneOffset.UTC)));

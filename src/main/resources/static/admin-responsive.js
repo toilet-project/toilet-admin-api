@@ -4,7 +4,7 @@
   const compact = matchMedia('(max-width: 1600px), (max-height: 760px)')
   const small = matchMedia('(max-width: 760px)')
   const cleanups = new Set()
-  let routeObserver, queued = false, groups, toiletTabs
+  let routeObserver, tableObserver, queued = false, groups, toiletTabs, reviewFlow
   let preference = null
   try { preference = localStorage.getItem('admin.sidebar.compact') } catch {}
   const root = document.documentElement
@@ -25,6 +25,7 @@
     document.querySelectorAll('.admin-analytics-filters').forEach(el => el._sync?.())
     compactCloudflareHeader(document.querySelector('main[data-admin-page]'))
     updateDocks()
+    reviewFlow?.sync()
   }
   function tabs(host, panels, labels, key, before = null) {
     if (!host || !panels.length || panels.some(p => !p)) return null
@@ -51,12 +52,13 @@
       bar.append(b)
       return b
     })
+    const usesTabs = () => key === 'permissions' || (compact.matches && (key !== 'quality' || !small.matches))
     function sync() {
       panels.forEach((panel, i) => {
-        const active = !compact.matches || i === selected
+        const active = !usesTabs() || i === selected
         panel.classList.toggle('admin-panel-inactive', !active)
         panel.inert = !active
-        if (compact.matches) { panel.setAttribute('role', 'tabpanel'); panel.setAttribute('aria-labelledby', buttons[i].id) }
+        if (usesTabs()) { panel.setAttribute('role', 'tabpanel'); panel.setAttribute('aria-labelledby', buttons[i].id) }
         else {
           for (const [attr, value] of [['role', originalLabels[i].role], ['aria-labelledby', originalLabels[i].labelledby]]) {
             if (value === null) panel.removeAttribute(attr)
@@ -66,7 +68,12 @@
         buttons[i].setAttribute('aria-selected', String(i === selected)); buttons[i].tabIndex = i === selected ? 0 : -1
       })
     }
-    function select(index) { selected = index; sync() }
+    function select(index) {
+      if (selected === index) return
+      selected = index
+      sync()
+      host.dispatchEvent(new CustomEvent('admin:view-change', { detail: { key, index } }))
+    }
     bar._responsiveTabs = { select, sync }
     host.insertBefore(bar, before || host.firstChild)
     sync()
@@ -106,7 +113,7 @@
     button.type = 'button'; button.className = 'admin-filter-toggle'; button.textContent = '상세 필터'
     button.setAttribute('aria-controls', panel.id)
     let expanded = false
-    panel._sync = () => { panel.hidden = compact.matches && !expanded; button.setAttribute('aria-expanded', String(!panel.hidden)) }
+    panel._sync = () => { panel.hidden = !expanded; button.setAttribute('aria-expanded', String(expanded)) }
     button.addEventListener('click', () => { expanded = !expanded; panel._sync() })
     actions.append(button); panel._sync()
   }
@@ -126,6 +133,23 @@
       if (!compact.matches && action.parentElement === footer) marker.after(action)
     })
   }
+  // Long identifiers must not push the rest of a table out of alignment.
+  // Only clipped values get a focus stop. The full text stays in its own cell.
+  function measureTableText(main) {
+    if (!main.matches('#members-shell, #security-shell, #batch-shell')) return
+    const cells = main.querySelectorAll('.table-wrap tbody tr:not(.admin-loading-row) > td, .member-rank-table tbody td')
+    for (const cell of cells) {
+      const value = cell.querySelector('strong') || cell
+      if (value === cell && cell.children.length) continue
+      if (value.clientWidth && value.scrollWidth > value.clientWidth + 1) {
+        value.dataset.fullValue = value.textContent
+        value.tabIndex = 0
+      } else if (value.hasAttribute('data-full-value')) {
+        delete value.dataset.fullValue
+        value.removeAttribute('tabindex')
+      }
+    }
+  }
   function enhanceContent() {
     queued = false
     const main = document.querySelector('main[data-admin-page]')
@@ -138,6 +162,7 @@
     dock('#region-confirm', '.region-detail')
     dock('#change-decision-submit', '.change-detail-pane')
     updateDocks()
+    measureTableText(main)
     main.querySelectorAll('.table-wrap, .hm-table-wrap').forEach(el => {
       if (!el.hasAttribute('tabindex')) { el.tabIndex = 0; el.setAttribute('role', 'region'); el.setAttribute('aria-label', '목록 · 가로로 스크롤하여 모든 항목 확인') }
     })
@@ -146,13 +171,54 @@
     if (queued) return
     queued = true; requestAnimationFrame(enhanceContent)
   }
+  // Keep the same list, form and map mounted while moving between mobile steps.
+  function mobileReview(host, stack) {
+    if (host._reviewFlow) return host._reviewFlow
+    const back = document.createElement('button')
+    back.type = 'button'
+    back.className = 'admin-review-back'
+    host.prepend(back)
+    let step = 'list'
+    const origins = {}
+    function sync() {
+      if (small.matches) host.dataset.reviewStep = step
+      else delete host.dataset.reviewStep
+      back.hidden = !small.matches || step === 'list'
+      back.textContent = step === 'detail' && stack ? '← 시설 목록' : '← 목록'
+    }
+    function move(next, origin) {
+      if (origin) origins[next] = origin
+      const previous = step
+      step = next
+      if (stack) groups?.select(step === 'list' ? 0 : 1)
+      sync()
+      const item = origins[previous]
+      const fallback = next === 'list'
+        ? '.quality-list-item[aria-pressed="true"], .quality-list-item.is-selected, .opening-hours-item[aria-pressed="true"], .change-list-item[aria-pressed="true"]'
+        : '#dn-facilities [data-detail][aria-pressed="true"]'
+      const target = origin ? back : item?.isConnected ? item : host.querySelector(fallback) || back
+      target?.focus({ preventScroll: true })
+      target?.scrollIntoView({ block: 'nearest' })
+    }
+    back.addEventListener('click', () => move(step === 'detail' && stack ? 'facilities' : 'list'))
+    host._reviewFlow = { sync, move }
+    sync()
+    return host._reviewFlow
+  }
   function initRoute() {
     routeObserver?.disconnect()
-    groups = toiletTabs = null
+    tableObserver?.disconnect()
+    groups = toiletTabs = reviewFlow = null
     const main = document.querySelector('main[data-admin-page]')
     if (!main) return
+    if (main.matches('#members-shell, #security-shell, #batch-shell') && typeof ResizeObserver === 'function') {
+      tableObserver ||= new ResizeObserver(queueEnhance)
+      tableObserver.observe(main)
+    }
     const stack = main.querySelector('.quality-stack')
     if (stack) groups = tabs(stack, [...stack.children].filter(p => p.matches('section')), ['그룹 목록', '선택 그룹 시설'], 'quality')
+    const review = main.querySelector('.quality-workbench, .opening-hours-layout, .change-review-layout')
+    if (review) reviewFlow = mobileReview(review, stack)
     const layout = main.querySelector('.toilet-data-layout')
     if (layout) toiletTabs = tabs(layout, [main.querySelector('.toilet-map-card'), main.querySelector('.toilet-editor-card')], ['지도', '정보 수정'], 'toilet')
     if (main.dataset.adminPage === 'permissions') tabs(main, [...main.querySelectorAll(':scope > .security-panel')], ['관리자 권한', '감사 이력'], 'permissions', main.querySelector('.security-panel'))
@@ -227,14 +293,23 @@
     frame.append(backdrop)
     document.addEventListener('keydown', event => { if (event.key === 'Escape' && small.matches && root.hasAttribute('data-admin-nav-open')) { preference = 'closed'; setCompact(); button.focus() } })
     document.addEventListener('click', event => {
-      if (event.target.closest('.quality-list-item')) groups?.select(1)
-      if (event.target.closest('#quality-detail-close, #dn-clear-group')) groups?.select(0)
+      const group = event.target.closest('.quality-list-item')
+      const closeGroup = event.target.closest('#quality-detail-close, #dn-clear-group')
+      if (reviewFlow && small.matches) {
+        // Duplicate-name rows are rebuilt by their own click handler before bubbling here.
+        const item = event.target.closest('.opening-hours-item[aria-pressed="true"], .change-list-item[aria-pressed="true"], .coordinate-edit, #dn-group-map, button[data-detail]')
+        if (closeGroup) reviewFlow.move('list')
+        else if (event.target.closest('#coordinate-editor-close, #dn-clear-detail')) reviewFlow.move('facilities')
+        else if (group) reviewFlow.move('facilities', group)
+        else if (item) reviewFlow.move('detail', item)
+      } else if (group || closeGroup) groups?.select(group ? 1 : 0)
       if (event.target.closest('.admin-nav-link') && small.matches) { preference = 'closed'; setCompact() }
     })
+    small.addEventListener('change', setCompact)
     compact.addEventListener('change', () => { setCompact(); initRoute() })
     setCompact(); initRoute()
   }
-  document.addEventListener('admin:before-route-change', () => { routeObserver?.disconnect(); for (const stop of [...cleanups]) stop() })
+  document.addEventListener('admin:before-route-change', () => { routeObserver?.disconnect(); tableObserver?.disconnect(); for (const stop of [...cleanups]) stop() })
   document.addEventListener('admin:route-change', initRoute)
   window.AdminResponsive = Object.freeze({ watchMap })
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init, { once: true })

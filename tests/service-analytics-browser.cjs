@@ -55,23 +55,36 @@ function staticServer() {
       const context = await browser.newContext({ viewport: { width: 1720, height: 980 } });
       const page = await context.newPage();
       const errors = [];
+      const calls = [];
       page.on('pageerror', error => errors.push(error.message));
       await context.route('**/*', route => {
         const request = route.request();
         const url = new URL(request.url());
+        if (url.pathname.startsWith('/api/admin/v1/')) calls.push(url.pathname);
         if (url.pathname === '/api/v1/auth/me') return route.fulfill({ json: { roles: ['ADMIN'], nickname: '운영자 A' } });
         if (url.pathname.endsWith('/service-analytics/overview') || url.pathname.endsWith('/service-analytics/trend')) return route.fulfill({ json: report });
         if (url.pathname.endsWith('/service-analytics/realtime')) return route.fulfill({ json: realtime });
         if (url.pathname.endsWith('/service-analytics/collection-status')) return route.fulfill({ json: health });
         if (url.pathname.endsWith('/operations/status')) return route.fulfill({ json: { admin: { status: 'UP' }, publicApi: { status: 'UP' }, database: { status: 'UP' }, disk: { status: 'UP', usedPercent: 41 }, batch: { status: 'UP', completedAt: report.fetchedAt } } });
         if (url.pathname.endsWith('/cloudflare/usage')) return route.fulfill({ json: { available: true, planLabel: 'Workers Paid', checkedAt: report.fetchedAt, usagePeriodStart: '2026-08-29', usagePeriodEnd: '2026-09-28', message: '모든 항목이 예시 한도의 80% 미만입니다.', workersRequests: { used: 18420, limit: 10000000, usedPercent: .18 }, d1RowsRead: { used: 620000, limit: 25000000000, usedPercent: 0 }, r2StorageBytes: { used: 800000000, limit: 10000000000, usedPercent: 8 } } });
-        if (url.pathname.endsWith('/reports/summary')) return route.fulfill({ json: { pendingCount: 12, overdueCount: 3, recentReports: [] } });
+        if (url.pathname.endsWith('/operations/host')) return route.fulfill({ json: {
+          status: 'OK', generatedAt: new Date().toISOString(), latest: { cpuPercent: 9, memoryPercent: 40, diskPercent: 41 },
+        } });
+        if (url.pathname.endsWith('/reports/search')) return route.fulfill({ json: { items: [], page: 0, totalElements: 0, totalPages: 0 } });
         if (url.pathname.includes('/duplicate-coordinates')) return route.fulfill({ json: { items: [], page: 0, totalElements: 18, totalPages: 3 } });
         if (url.pathname.endsWith('/regions')) return route.fulfill({ json: { items: [], page: 0, totalElements: 7, totalPages: 1 } });
         if (url.pathname.endsWith('/dashboard')) return route.fulfill({ json: { from: '2026-09-09', to: '2026-09-15', batch: { successfulRuns: 7, failedRuns: 0, insertedRecords: 706, updatedRecords: 2058, totalToiletCount: 54281, lastSuccessAt: report.fetchedAt, lastSuccessDurationSeconds: 734 }, dailySummaries: [], recentExecutions: [] } });
         return url.origin === origin ? route.continue() : route.abort();
       });
       await page.goto(`${origin}/${target === 'detail' ? 'service-analytics.html' : 'index.html'}`);
+      if (target === 'home') {
+        await page.locator('#service-overall').filter({ hasText: '정상' }).waitFor();
+        assert.equal(await page.locator('[data-home-tab]').count(), 0);
+        for (const section of ['#service-overview', '#home-reviews', '#home-usage']) await page.locator(section).waitFor();
+        await page.locator('#review-count-reports').filter({ hasText: '0건' }).waitFor();
+        await page.locator('#period-runs').filter({ hasText: '7' }).waitFor();
+        assert.equal(calls.filter(url => url.endsWith('/reports/search')).length, 1);
+      }
       await page.locator(target === 'detail' ? '#analytics-kpi-active' : '#analytics-active-users').filter({ hasText: '1,284' }).waitFor();
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
       assert.deepEqual(errors, []);

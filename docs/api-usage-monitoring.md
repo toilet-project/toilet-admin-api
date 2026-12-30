@@ -14,6 +14,8 @@ Read-only routes behind the existing admin ingress:
 - `GET /api/admin/v1/api-usage/estimate?metric=places-autocomplete&quantity=200000&includeFree=true`
 - `GET /api/admin/v1/api-usage/history?service=kakao`
 
+The performance update reads current service usage concurrently in catalog order. One in-flight report serves concurrent callers. The five-minute report expires early when any provider crosses its own billing-month boundary. A failed service can reuse its own last known snapshot within that month with a stale marker. Historical collection and storage are unchanged.
+
 The page uses the existing ADMIN sign-in check. The ingress must retain the existing Cloudflare Access restrictions; do not expose the application port publicly. No credentials or raw upstream responses are returned by these routes.
 
 Google reads use `roles/monitoring.viewer` and OAuth `monitoring.read`. Configure:
@@ -34,6 +36,27 @@ File credentials take priority over the base64 setting. Never commit either cred
 Places filters use `maps.googleapis.com/service/v2/request_count` and resource `maps.googleapis.com/Api`, restricted to `places.googleapis.com` and respectively `google.maps.places.v1.Places.AutocompletePlaces` / `google.maps.places.v1.Places.GetPlace`. Native SDK instead uses `serviceruntime.googleapis.com/api/request_count` with resource `consumed_api`, restricted to `maps-android-backend.googleapis.com` and `maps-ios-backend.googleapis.com`. Both families were verified against the actual project on 2026-09-30 KST: SDK traffic exists only in Consumed API. Never add the two metric families together. If no series are provided the UI shows a working read connection with **집계 대기**, not zero.
 
 Monitoring data is summed in complete hourly intervals, with an additional five-minute allowance for provider ingestion. Thus a page refresh every five minutes does **not** mean live billing: the observation cutoff can be up to 65 minutes behind now. All pages display the actual cutoff. Cache lifetime is five minutes; no UI control bypasses it. Pagination is bounded and any incomplete response is rejected. Errors retain only the last good data for the same month. Older than two hours is marked stale for Google automated readings; Naver daily Billing has a 72-hour threshold. Console references always retain their capture timestamps and never become monitoring data.
+
+## Google 사용량 조회 실패 진단
+
+[실데이터 프리뷰](https://preview.geupddong.com/admin-auth-review/api-usage)에서 같은 Google 조회 오류를 원인별로 묶는다. 개수는 영향을 받은 서비스 수이며, 각 서비스 이름을 누르면 해당 집계가 열린다. `error`와 `stale`은 기존 의미를 유지한다. 분류가 없는 이전 서버 응답에서는 결제 문제를 추정하지 않고, 상세보기를 열 때만 월별 기록에서 마지막 자동 집계를 찾는다.
+
+| failureCode | 확인 항목 |
+| --- | --- |
+| billing-disabled | [Google Cloud 결제 관리](https://console.cloud.google.com/billing/projects)에서 조회용 계정이 속한 프로젝트와 연결된 결제 계정의 상태 |
+| authentication | 조회용 서비스 계정의 인증 설정 |
+| permission | 대상 프로젝트의 Monitoring 읽기 권한 |
+| api-disabled | Google API 사용 설정 |
+| quota | 사용량 조회 요청의 할당량 |
+| upstream | 공급자 응답, 네트워크 또는 일시적인 조회 실패 |
+
+Google 응답 본문, 인증 정보와 프로젝트 번호는 오류 내용에 전달하지 않는다. 정상 집계와 집계 대기는 구분한다. 갱신 실패 시에만 메모리와 DB에서 마지막 유효한 자동 집계를 찾아 `lastObservation`에 제공한다. 보관된 월별 수치는 과거 집계분이며 현재 월 누계나 예상치에 넣지 않는다. `asOf`는 집계 기준 시각이다. `lastSuccessfulAt`은 해당 자료의 실제 Google 조회 성공 시각을 서버가 기억할 때만 제공한다. 재시작 후 저장된 집계만 남아 있을 때는 성공 시각을 추정하지 않는다. 응답 캐시는 5분이며 DB 구조와 수집 주기는 바뀌지 않는다.
+
+### 실제 기능 점검
+
+- Google Maps SDK는 외국어 모바일 앱의 바탕 지도에 사용한다. 장소 검색은 별도 Google Places 경로이며 오류 시 내장 장소 목록으로 전환한다. 자동완성의 성공 여부와 실기기에서 지도가 뜨는지를 따로 확인한다. 한국어 앱과 웹은 이 SDK를 쓰지 않는다.
+- 공개 시설의 다국어 이름·주소는 기존 DB 자료를 반환한다. 신규 영문명 생성에는 다른 프로젝트의 Cloud Translation API가 쓰인다. Google의 [할당량 화면](https://console.cloud.google.com/apis/api/translate.googleapis.com/quotas)에서 일일 문자 한도와 사용자별 분당 한도를 모두 확인한다. 사용량 통계만으로 실제 번역 가능 여부를 판단할 수 없다.
+- 2026년 12월 30일 점검에서 지도 프로젝트의 무료 체험 종료와 장소 자동완성 실패를 확인했다. 모바일 지도 렌더링은 미검증이다. 번역 프로젝트는 일반 모델 일일 한도가 0자였고 새 번역은 거절됐지만 기존 다국어 시설 조회는 성공했다. 이 결과는 점검 당시 상태이며 화면에 고정하지 않는다. 결제·권한·한도 조정은 별도 결정 사항이다.
 
 ## Provider exports
 

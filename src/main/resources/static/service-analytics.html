@@ -1,18 +1,20 @@
 <!doctype html>
 <html lang="ko" data-admin-auth="checking">
   <head>
+  <link rel="preload" href="/brand/pretendard-1.3.9/PretendardVariable.woff2" as="font" type="font/woff2" crossorigin />
   <link rel="stylesheet" href="/admin-auth.css?v=1" />
-  <script src="/admin-responsive.js?v=3"></script>
+  <script src="/admin-responsive.js?v=7"></script>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <title>서비스 이용 분석 | 급똥 관리자</title>
     <link rel="stylesheet" href="/dashboard.css?v=5" />
-    <link rel="stylesheet" href="/admin-shell.css?v=6" />
+    <link rel="stylesheet" href="/admin-shell.css?v=9" />
     <link rel="stylesheet" href="/admin-session.css?v=1" />
-    <link rel="stylesheet" href="/service-analytics.css?v=5" />
-    <link rel="stylesheet" href="/written-reviews.css?v=2" />
+    <link rel="stylesheet" href="/service-analytics.css?v=16" />
+    <link rel="stylesheet" href="/analytics-independent.css?v=3" />
+    <link rel="stylesheet" href="/written-reviews.css?v=7" />
     <link rel="icon" type="image/svg+xml" href="/brand/hangul-point-v1/favicon.svg" /><link rel="icon" type="image/png" sizes="32x32" href="/brand/hangul-point-v1/favicon-32.png" /><link rel="apple-touch-icon" sizes="180x180" href="/brand/hangul-point-v1/apple-touch-icon.png" /><link rel="stylesheet" href="/brand.css?v=3" />
-  <link rel="stylesheet" href="/admin-responsive.css?v=3" />
+  <link rel="stylesheet" href="/admin-responsive.css?v=12" />
 </head>
   <body class="admin-page analytics-page">
 <noscript><p>관리자 페이지를 사용하려면 JavaScript를 켜 주세요.</p></noscript>
@@ -47,7 +49,6 @@
         <div>
           <p class="eyebrow">SERVICE INSIGHTS</p>
           <h1>서비스 이용 분석</h1>
-          <p>방문의 변화부터 실제 이용 행동까지, 원인을 좁혀 확인합니다.</p>
         </div>
         <div class="analytics-header-actions">
           <button
@@ -59,6 +60,17 @@
           </button>
         </div>
       </header>
+      <nav class="analytics-tabs" aria-label="분석 영역">
+        <button type="button" data-tab="overview" aria-current="page">
+          요약</button
+        ><button type="button" data-tab="acquisition">유입 경로</button
+        ><button type="button" data-tab="content">페이지·화면</button
+        ><button type="button" data-tab="popular">인기 화장실</button
+        ><button type="button" data-tab="reviews">작성 리뷰</button
+        ><button type="button" data-tab="behavior">이용 행동</button
+        ><button type="button" data-tab="audience">방문 환경</button
+        ><button type="button" data-tab="bots">봇 접근</button>
+      </nav>
       <section class="analytics-controls" aria-label="분석 조건">
         <div class="analytics-control-line">
           <div class="analytics-periods" role="group" aria-label="조회 기간">
@@ -67,13 +79,20 @@
             ><button type="button" data-range="7d" aria-pressed="true">
               최근 7일</button
             ><button type="button" data-range="30d">최근 30일</button
-            ><button type="button" data-range="custom">직접 선택</button>
+            ><button type="button" data-range="custom" aria-controls="analytics-custom-range" aria-expanded="false">직접 선택</button>
           </div>
           <div class="analytics-control-actions">
           <button id="analytics-export" type="button" disabled>CSV 내보내기</button>
-          <span id="analytics-updated-at" class="analytics-muted"
-            >연결 확인 중</span
-          >
+          <div id="analytics-update">
+            <span id="analytics-updated-at" class="analytics-muted">연결 확인 중</span>
+            <details id="analytics-collection" hidden>
+              <summary><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg><span id="analytics-collection-label">수집 확인</span></summary>
+              <div class="collection-panel">
+                <div id="analytics-collection-report"></div>
+                <button type="button" class="analytics-link" id="analytics-collection-export">수집 내역 CSV</button>
+              </div>
+            </details>
+          </div>
           <button id="analytics-exclude-bots" class="analytics-bot-toggle" type="button"
             role="switch" aria-checked="true" aria-describedby="analytics-bot-note" disabled>
             <span>봇 제외</span><span class="analytics-switch-track" aria-hidden="true"></span>
@@ -108,11 +127,6 @@
             </select></label
           ><label>접속 환경<select id="filter-client"><option value="">모든 접속 환경</option></select></label><button id="analytics-reset" type="button">필터 초기화</button>
         </div>
-        <div
-          id="analytics-filter-chips"
-          class="analytics-chips"
-          aria-live="polite"
-        ></div>
         <p id="analytics-bot-note" class="analytics-bot-note" aria-live="polite"></p>
       </section>
       <div
@@ -121,45 +135,52 @@
         role="alert"
         hidden
       ></div>
-      <div
-        id="analytics-range-note"
-        class="analytics-range-note"
-        aria-live="polite"
-      ></div>
-      <nav class="analytics-tabs" aria-label="분석 영역">
-        <button type="button" data-tab="overview" aria-current="page">
-          요약</button
-        ><button type="button" data-tab="acquisition">유입 경로</button
-        ><button type="button" data-tab="content">페이지·화면</button
-        ><button type="button" data-tab="popular">인기 화장실</button
-        ><button type="button" data-tab="reviews">작성 리뷰</button
-        ><button type="button" data-tab="behavior">이용 행동</button
-        ><button type="button" data-tab="audience">방문 환경</button
-        ><button type="button" data-tab="quality">수집 상태</button
-        ><button type="button" data-tab="bots">봇 접근</button>
-      </nav>
+      <div class="analytics-context">
+        <div
+          id="analytics-range-note"
+          class="analytics-range-note"
+          aria-live="polite"
+        ></div>
+        <div
+          id="analytics-filter-chips"
+          class="analytics-chips"
+          aria-live="polite"
+        ></div>
+        <details class="analytics-definitions">
+          <summary>지표를 읽는 기준</summary>
+          <div class="analytics-help-body">
+          <ul id="analytics-definitions-list"></ul>
+          <p>
+            현재 필터와 기간에 해당하는 집계만 표시합니다. 원문 검색어·전체
+            URL·회원 정보는 방문 분석 데이터에 포함되지 않습니다. 인기 화장실은 별도 집계한 시설 ID와 조회수를 사용합니다.
+          </p>
+          </div>
+        </details>
+      </div>
       <section
         id="analytics-kpis"
         class="analytics-kpi-grid"
         aria-label="핵심 지표"
-      ></section>
-      <div id="analytics-view" aria-busy="true">
-        <p class="analytics-empty">이용 데이터를 불러오고 있습니다.</p>
+      >
+        <div class="analytics-kpi-placeholder" aria-hidden="true"><span class="admin-skeleton"></span><span class="admin-skeleton"></span><span class="admin-skeleton"></span></div>
+        <div class="analytics-kpi-placeholder" aria-hidden="true"><span class="admin-skeleton"></span><span class="admin-skeleton"></span><span class="admin-skeleton"></span></div>
+        <div class="analytics-kpi-placeholder" aria-hidden="true"><span class="admin-skeleton"></span><span class="admin-skeleton"></span><span class="admin-skeleton"></span></div>
+        <div class="analytics-kpi-placeholder" aria-hidden="true"><span class="admin-skeleton"></span><span class="admin-skeleton"></span><span class="admin-skeleton"></span></div>
+        <div class="analytics-kpi-placeholder" aria-hidden="true"><span class="admin-skeleton"></span><span class="admin-skeleton"></span><span class="admin-skeleton"></span></div>
+      </section>
+      <div id="analytics-view" data-analytics-tab="overview" aria-busy="true">
+        <div class="analytics-skeleton" role="status">
+          이용 데이터를 불러오고 있습니다.
+          <span class="admin-skeleton" aria-hidden="true"></span>
+          <span class="admin-skeleton" aria-hidden="true"></span>
+        </div>
       </div>
-      <details class="analytics-definitions">
-        <summary>지표를 읽는 기준</summary>
-        <ul id="analytics-definitions-list"></ul>
-        <p>
-          현재 필터와 기간에 해당하는 집계만 표시합니다. 원문 검색어·전체
-          URL·회원 정보는 방문 분석 데이터에 포함되지 않습니다. 인기 화장실은 별도 집계한 시설 ID와 조회수를 사용합니다.
-        </p>
-      </details>
     </main>
-    <script src="/admin-auth.js?v=1"></script><script src="/admin-shell.js?v=16"></script>
+    <script src="/admin-auth.js?v=1"></script><script src="/admin-shell.js?v=18"></script>
     <script src="/admin-session.js?v=3"></script>
-    <script src="/origin-bots.js?v=2"></script>
-    <script src="/popular-toilets.js?v=1"></script>
-    <script src="/written-reviews.js?v=2"></script>
-    <script src="/service-analytics.js?v=12"></script>
+    <script src="/origin-bots.js?v=5" data-admin-route></script>
+    <script src="/popular-toilets.js?v=2" data-admin-route></script>
+    <script src="/written-reviews.js?v=3" data-admin-route></script>
+    <script src="/service-analytics.js?v=17" data-admin-route></script>
   </body>
 </html>

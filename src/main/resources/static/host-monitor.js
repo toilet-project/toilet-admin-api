@@ -8,10 +8,13 @@ export function mountHostMonitor(main) {
   const bytes = (value) => value == null ? '—' : value >= 1024 ** 3 ? `${fmt(value / 1024 ** 3, 2)} GiB` : `${fmt(value / 1024 ** 2, 2)} MiB`
   const at = (value) => new Intl.DateTimeFormat('ko-KR', {timeZone:'Asia/Seoul', month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit', hour12:false}).format(new Date(value))
   const todayKey = () => new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Seoul'}).format(new Date())
-  let pending = false, generation = 0
+  const lifetime = new AbortController()
+  let summaryRequest, detailRequest
+  let rows = [], page = 0, daysRequested = 0
+  const perPage = 7
   const text = (key, value) => { $(key).textContent = value }
-  async function json(url) {
-    const response = await fetch(url, {credentials:'same-origin', cache:'no-store', signal:AbortSignal.timeout(8000)})
+  async function json(url, signal) {
+    const response = await fetch(url, {credentials:'same-origin', cache:'no-store', signal:AbortSignal.any([signal, lifetime.signal, AbortSignal.timeout(8000)])})
     if (!response.ok) throw new Error('unavailable')
     return response.json()
   }
@@ -56,32 +59,60 @@ export function mountHostMonitor(main) {
     target.replaceChildren(svg)
   }
   async function history(date) {
-    const sequence = ++generation
-    $('detail').hidden = false; text('detail-title',`${date} · 분 단위 추이`); text('detail-note','기록을 불러오는 중입니다.'); $('detail-chart').replaceChildren()
+    detailRequest?.abort()
+    detailRequest = new AbortController()
+    const {signal} = detailRequest
+    text('detail-title', `${date} · 분 단위 추이`)
+    text('detail-note','기록을 불러오는 중입니다.')
+    $('detail-chart').innerHTML = '<span class="admin-skeleton" aria-hidden="true"></span>'
+    $('detail').showModal()
     try {
-      const data = await json(`/api/admin/v1/operations/host/history?date=${encodeURIComponent(date)}`)
-      if (sequence !== generation || !root.isConnected) return
+      const data = await json(`/api/admin/v1/operations/host/history?date=${encodeURIComponent(date)}`, signal)
+      if (signal.aborted || !root.isConnected) return
+      $('detail-chart').replaceChildren()
       text('detail-note',data.message)
       if(data.status==='OK') {
         graph($('detail-chart'),data.samples,(r,k)=>r[k],`${date} CPU 및 메모리 사용률`)
         const samples=data.samples
         if(samples.length) text('detail-note',`${at(samples[0].ts*1000)} ~ ${at(samples.at(-1).ts*1000)} · ${samples.length}회 측정 · 빈 구간은 미수집 시간입니다.`)
       }
-    } catch { if(sequence===generation) text('detail-note','분 단위 기록을 불러오지 못했습니다.') }
+    } catch {
+      if (!signal.aborted && root.isConnected) {
+        $('detail-chart').replaceChildren()
+        text('detail-note','분 단위 기록을 불러오지 못했습니다.')
+      }
+    }
+  }
+  function showDays(table) {
+    $('trend-mode').setAttribute('aria-pressed', String(!table))
+    $('table-mode').setAttribute('aria-pressed', String(table))
+    $('trend').hidden = table
+    $('summary').hidden = !table
+    if (table) renderPage()
+    else graph($('chart'),rows,(r,k)=>r.metrics?.[k]?.avg,'선택 기간의 일평균 CPU 및 메모리 사용률. 일별 수치에서 정확한 값을 확인할 수 있습니다.')
   }
   function renderDays(days) {
     const mapped=new Map(days.map(day=>[day.date,day]))
     const count=Number($('range').value)
     const today=todayKey()
-    const timeline=[]
-    for(let offset=count-1;offset>=0;offset--) {
-      const date=new Date(`${today}T00:00:00+09:00`);date.setUTCDate(date.getUTCDate()-offset)
-      const key=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Seoul'}).format(date)
-      timeline.push(mapped.get(key)||{date:key})
-    }
-    graph($('chart'),timeline,(r,k)=>r.metrics?.[k]?.avg,'선택 기간의 일평균 CPU 및 메모리 사용률. 상세 수치는 아래 표에 제공됩니다.')
-    text('period',`${timeline[0].date} ~ ${today} · 일평균`)
-    $('days').replaceChildren(...timeline.slice().reverse().map(day=>{
+    if (count !== daysRequested) page = 0
+    daysRequested = count
+    const midnight = Date.parse(today + 'T00:00:00Z')
+    rows = Array.from({length:count}, (_, i) => {
+      const date = new Date(midnight - (count-1-i)*86400000).toISOString().slice(0,10)
+      return mapped.get(date) || {date}
+    })
+    text('period',`${rows[0].date} ~ ${today} · 일평균`)
+    showDays(!$('summary').hidden)
+  }
+  function renderPage() {
+    const today = todayKey()
+    const end = rows.length - page*perPage, start = Math.max(0, end-perPage)
+    $('prev').disabled = page === 0
+    $('next').disabled = start === 0
+    text('page-label', `${rows.length-end+1}–${rows.length-start} / ${rows.length}일`)
+    const selected = $('days').contains(document.activeElement) ? document.activeElement.textContent : null
+    $('days').replaceChildren(...rows.slice(start,end).reverse().map(day=>{
       const row=document.createElement('tr')
       const cell=document.createElement('td')
       if(day.sampleCount && day.date>=new Date(Date.parse(`${today}T12:00:00Z`)-29*864e5).toISOString().slice(0,10)) {
@@ -95,6 +126,7 @@ export function mountHostMonitor(main) {
       }
       return row
     }))
+    if (selected) [...$('days').querySelectorAll('button')].find(b => b.textContent === selected)?.focus({preventScroll:true})
   }
   function render(data) {
     if (!root.isConnected) return
@@ -127,16 +159,43 @@ export function mountHostMonitor(main) {
     renderDays(data.days)
   }
   async function refresh() {
-    if(pending||!root.isConnected) return
-    pending=true;$('refresh').disabled=true
-    const range=$('range').value
-    try { render(await json(`/api/admin/v1/operations/host?days=${range}`)) }
-    catch { banner('UNKNOWN',['상태 기록을 불러오지 못했습니다. 기존 표시는 마지막 조회 결과입니다.']) }
-    finally { pending=false;$('refresh').disabled=false;if(range!==$('range').value)refresh() }
+    if (!root.isConnected || lifetime.signal.aborted) return
+    summaryRequest?.abort()
+    summaryRequest = new AbortController()
+    const {signal} = summaryRequest
+    $('refresh').disabled = true
+    $('content').setAttribute('aria-busy', 'true')
+    const range = $('range').value
+    try {
+      const data = await json(`/api/admin/v1/operations/host?days=${range}`, signal)
+      if (!signal.aborted && root.isConnected) render(data)
+    } catch {
+      if (signal.aborted || !root.isConnected) return
+      if (daysRequested) $('range').value = String(daysRequested)
+      banner('UNKNOWN',[daysRequested ? '갱신 실패 · 마지막 조회 결과와 기간을 유지합니다.' : '상태 기록을 불러오지 못했습니다. 새로고침으로 다시 시도해 주세요.'])
+    } finally {
+      if (!signal.aborted && root.isConnected) {
+        $('refresh').disabled = false
+        $('content').setAttribute('aria-busy', 'false')
+        $('skeleton')?.remove()
+      }
+    }
   }
   $('refresh').addEventListener('click',refresh)
   $('range').addEventListener('change',refresh)
+  $('trend-mode').addEventListener('click',()=>showDays(false))
+  $('table-mode').addEventListener('click',()=>showDays(true))
+  $('prev').addEventListener('click',()=>{ if (page>0) { page--; renderPage() } })
+  $('next').addEventListener('click',()=>{ if ((page+1)*perPage<rows.length) { page++; renderPage() } })
+  $('close').addEventListener('click',()=>$('detail').close())
+  $('detail').addEventListener('close',()=>detailRequest?.abort())
+  const timer = setInterval(()=>{
+    if (!document.hidden && !summaryRequest?.signal.aborted && !$('refresh').disabled && !$('detail').open) refresh()
+  },60000)
+  document.addEventListener('admin:before-route-change',()=>{
+    clearInterval(timer)
+    lifetime.abort()
+    if ($('detail').open) $('detail').close()
+  },{once:true})
   refresh()
-  function poll() { setTimeout(()=>{if(!root.isConnected)return;if(!document.hidden)refresh();poll()},60000) }
-  poll()
 }

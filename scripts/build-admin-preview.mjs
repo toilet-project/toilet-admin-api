@@ -13,7 +13,7 @@ async function build(dir,relative='') {
   for (const file of await readdir(dir,{withFileTypes:true})) {
     const name = relative + file.name
     if (file.isDirectory()) { await build(join(dir,file.name),name+'/'); continue }
-    if (!/\.(html|js|css|svg|png|ico|woff2?|ttf)$/.test(name)) continue
+    if (!/\.(html|js|css|svg|png|ico|woff2?|ttf)$/.test(name) && name !== 'brand/pretendard-1.3.9/LICENSE.txt') continue
     let content = await readFile(join(dir,file.name))
     const extension = extname(name)
     if (extension === '.html') content = content.toString()
@@ -48,5 +48,9 @@ await writeFile(join(output,'_headers'),`${prefix}/*
   X-Content-Type-Options: nosniff
   X-Frame-Options: SAMEORIGIN
   X-Robots-Tag: noindex, nofollow
+
+${prefix}/brand/pretendard-1.3.9/PretendardVariable.woff2
+  ! Cache-Control
+  Cache-Control: public, max-age=31536000, immutable
 `)
 console.log(`Prepared ${names.length+3} assets for ${prefix}.`)
